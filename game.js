@@ -1,11 +1,17 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEFAULTS } from './config.js';
-import { DIRS, generateLevel, aliveSetOf, canRemove, blockersOf } from './level.js';
+import { generateLevel, settle, canRotate, claspDir, DIR_VEC } from './level.js';
 import { buildPanel, resetParams } from './ui.js';
 
 const params = structuredClone(DEFAULTS);
 const LAYOUT_KEYS = new Set(['cols', 'rows', 'ringCount', 'seed']);
 const ASSET_SLOT = { ringImage: 'ring', candyImage: 'candy', effectImage: 'effect', fingerImage: 'finger' };
+const HALF_PI = Math.PI / 2;
+const GRAVITY_SCALE = 1.5;
+
+// 方向 d(0 上 1 右 2 下 3 左)对应的屏幕角度,与 level.js 的顺时针顺序一致
+const worldAngle = (d) => HALF_PI - d * HALF_PI;
 
 const stage = document.getElementById('stage');
 const statusEl = document.getElementById('status');
@@ -14,6 +20,8 @@ const countEl = document.getElementById('count');
 // ---------- 渲染基础 ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -21,9 +29,16 @@ const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
 camera.position.set(0, 0, 10);
 camera.lookAt(0, 0, 0);
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.75));
-const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+// 环境光反射:让金属与清漆材质有真实的高光与明暗过渡
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+const sun = new THREE.DirectionalLight(0xffffff, 1.1);
 sun.position.set(-2, 3, 6);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0005;
 scene.add(sun);
 
 const boardGroup = new THREE.Group();
@@ -108,12 +123,12 @@ function applyBackground() {
 // ---------- 关卡状态 ----------
 const palette = () => [params.colorA, params.colorB, params.colorC, params.colorD].map((c) => new THREE.Color(c));
 let level = null;
-let alive = new Set();
 const ringById = new Map();
-const ringAt = new Map();
 const ringViews = new Map();
+const shards = [];
+const candies = [];
+const particles = [];
 let collected = 0;
-let activeAnims = 0;
 let won = false;
 
 function newLevel() {
@@ -124,29 +139,23 @@ function newLevel() {
       rows: params.rows,
       ringCount: params.ringCount,
       seed: params.seed,
-      colorCount: 4,
     });
   } catch (err) {
     setStatus(err.message);
     return;
   }
   level = res.layout;
-  alive = aliveSetOf(level.rings);
   ringById.clear();
-  ringAt.clear();
-  for (const r of level.rings) {
-    ringById.set(r.id, r);
-    ringAt.set(`${r.x},${r.y}`, r);
-  }
+  for (const r of level.rings) ringById.set(r.id, r);
   collected = 0;
   won = false;
-  activeAnims = 0;
   fxGroup.clear();
+  shards.length = 0;
   candies.length = 0;
   particles.length = 0;
   rebuildBoard();
   updateCount();
-  setStatus(`关卡已生成,共 ${level.rings.length} 个环。点击可移出的环即可解开。`);
+  setStatus(`关卡已生成,共 ${level.rings.length} 个环。点击环可顺时针转 90 度,缺口对准卡扣的环会原地碎掉。`);
 }
 
 function worldPos(x, y) {
@@ -186,12 +195,22 @@ function buildTrack() {
   back.position.z = -0.5;
   boardGroup.add(back);
 
+  // 只接收阴影的平面:环的投影落在这里
+  const shadowCatcher = new THREE.Mesh(
+    new THREE.PlaneGeometry(cols + 3, rows + 3),
+    new THREE.ShadowMaterial({ opacity: 0.28 }),
+  );
+  shadowCatcher.position.z = -0.45;
+  shadowCatcher.receiveShadow = true;
+  boardGroup.add(shadowCatcher);
+
   const railX = cols / 2 + 0.25 + (trackWidth - 1) * 0.3;
   const railGeo = new THREE.BoxGeometry(0.14, rows + 0.8, 0.14);
   const railMat = new THREE.MeshStandardMaterial({ color: trackColor, roughness: 0.5 });
   for (const sx of [-1, 1]) {
     const rail = new THREE.Mesh(railGeo, railMat);
     rail.position.set(sx * railX, 0, -0.2);
+    rail.castShadow = true;
     boardGroup.add(rail);
   }
 
@@ -201,6 +220,8 @@ function buildTrack() {
     new THREE.MeshStandardMaterial({ color: 0x9e2a2a, roughness: 0.6 }),
   );
   sleigh.position.set(0, floorY - 0.25, 0);
+  sleigh.castShadow = true;
+  sleigh.receiveShadow = true;
   boardGroup.add(sleigh);
 }
 
@@ -208,32 +229,59 @@ function floorLevel() {
   return -params.rows / 2 - 0.9;
 }
 
+// 卡扣:随环旋转的小胶囊,伸向持有者的方向,位于环的前方
+function makeClasp(claspDirIndex) {
+  const len = params.claspLength;
+  const th = params.claspThickness;
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: params.claspColor,
+    roughness: 0.25,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.2,
+  });
+  const pivot = new THREE.Group();
+  pivot.rotation.z = worldAngle(claspDirIndex);
+  const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
+  capsule.rotation.z = HALF_PI;
+  capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
+  capsule.castShadow = true;
+  pivot.add(capsule);
+  return { pivot, mat };
+}
+
 function addRing(r, color) {
+  const R = params.ringRadius;
+  const T = params.ringThickness;
   const opening = THREE.MathUtils.degToRad(params.ringOpening);
   const arc = Math.PI * 2 - opening;
-  const dir = DIRS.find((d) => d.name === r.dir);
-  const angle = dir.angle + opening / 2;
 
   const group = new THREE.Group();
-  const p = worldPos(r.x, r.y);
-  group.position.copy(p);
+  group.position.copy(worldPos(r.x, r.y));
+  // 环与卡扣都在组内,组旋转 = -t * 90 度,缺口与卡扣随之转动
+  const spin = -r.t * HALF_PI;
+  group.rotation.z = spin;
 
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color: tex.ring ? 0xffffff : color,
     map: tex.ring,
-    roughness: 0.35,
+    roughness: 0.3,
     metalness: 0.05,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.12,
     emissive: new THREE.Color(params.highlightColor),
     emissiveIntensity: 0,
   });
-  const body = new THREE.Mesh(
-    new THREE.TorusGeometry(params.ringRadius, params.ringThickness, 16, 72, arc),
-    mat,
-  );
-  body.rotation.z = angle;
+  const body = new THREE.Mesh(new THREE.TorusGeometry(R, T, 20, 96, arc), mat);
+  // 缺口位于 gl 方向:弧线从缺口一侧开始
+  body.rotation.z = worldAngle(r.gl) + opening / 2;
+  body.castShadow = true;
+  body.receiveShadow = true;
   group.add(body);
 
-  // 边缘高光:转动或悬停时显示
+  const clasp = makeClasp(r.cl);
+  group.add(clasp.pivot);
+
+  // 边缘高光:悬停或转动时显示
   const hmat = new THREE.MeshBasicMaterial({
     color: params.highlightColor,
     transparent: true,
@@ -241,16 +289,27 @@ function addRing(r, color) {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const hl = new THREE.Mesh(
-    new THREE.TorusGeometry(params.ringRadius, params.ringThickness * 0.45, 8, 72, arc),
-    hmat,
-  );
-  hl.rotation.z = angle;
-  hl.position.z = params.ringThickness * 0.6;
+  const hl = new THREE.Mesh(new THREE.TorusGeometry(R, T * 0.45, 8, 96, arc), hmat);
+  hl.rotation.z = body.rotation.z;
+  hl.position.z = T * 0.6;
   group.add(hl);
 
   boardGroup.add(group);
-  ringViews.set(r.id, { group, body, mat, hl, hmat, hover: 0, shake: 0, flash: 0, anim: null });
+  ringViews.set(r.id, {
+    group,
+    body,
+    mat,
+    clasp,
+    hl,
+    hmat,
+    hover: 0,
+    shake: 0,
+    flash: 0,
+    spinFrom: spin,
+    spinTo: spin,
+    spinT: 1,
+    breakAfter: false,
+  });
 }
 
 // ---------- 交互 ----------
@@ -260,7 +319,6 @@ const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 const hit = new THREE.Vector3();
 let finger = null;
 let hoveredId = null;
-let pointerInside = false;
 
 function setPointer(e) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -281,59 +339,117 @@ function pickRing() {
 }
 
 renderer.domElement.addEventListener('pointermove', (e) => {
-  pointerInside = true;
   setPointer(e);
   if (finger) finger.visible = true;
   hoveredId = pickRing();
 });
 renderer.domElement.addEventListener('pointerleave', () => {
-  pointerInside = false;
   hoveredId = null;
   if (finger) finger.visible = false;
 });
 renderer.domElement.addEventListener('pointerdown', (e) => {
   setPointer(e);
   const id = pickRing();
-  if (id !== null) tryRemove(id);
+  if (id !== null) tryRotate(id);
   if (finger) finger.userData.press = 0.18;
 });
 
-function tryRemove(id) {
+// 点击环:顺时针转 90 度。被旁边的环或卡扣挡住时转不动。
+function tryRotate(id) {
   if (!level || won) return;
   const r = ringById.get(id);
   if (!r || r.gone) return;
-  if (canRemove(level, r, alive)) {
-    r.gone = true;
-    alive.delete(`${r.x},${r.y}`);
-    startRemoval(r);
-    setStatus(`解开一个环,剩余 ${alive.size} 个。`);
-  } else {
-    const view = ringViews.get(id);
-    if (view) view.shake = 0.35;
-    const keys = new Set(blockersOf(level, r, alive));
-    for (const k of keys) {
-      const b = ringAt.get(k);
-      const bv = b && ringViews.get(b.id);
-      if (bv) bv.flash = 0.45;
-    }
-    setStatus('这个环被其他环挡住了,先解开挡住它的环。');
+  if (!canRotate(r, level.rings)) {
+    const v = ringViews.get(id);
+    if (v) v.shake = 0.35;
+    const blocker = blockingRing(r);
+    const bv = blocker && ringViews.get(blocker.id);
+    if (bv) bv.flash = 0.45;
+    setStatus('转动被旁边的环或卡扣挡住了,先处理挡住它的环。');
+    return;
   }
+
+  r.t = (r.t + 1) % 4;
+  const v = ringViews.get(id);
+  if (v) {
+    v.spinFrom = v.group.rotation.z;
+    v.spinTo = v.spinTo - HALF_PI;
+    v.spinT = 0;
+  }
+
+  const before = new Set(level.rings.filter((x) => x.gone).map((x) => x.id));
+  settle(level.rings);
+  const broken = level.rings.filter((x) => x.gone && !before.has(x.id));
+  for (const x of broken) {
+    const bv = ringViews.get(x.id);
+    if (bv) bv.breakAfter = true;
+  }
+  if (broken.length) setStatus(`缺口对准卡扣,${broken.length} 个环碎掉了。`);
 }
 
-// ---------- 动画:环移出、糖果、特效 ----------
-const candies = [];
-const particles = [];
-const GRAVITY_SCALE = 1.5;
+// 卡扣扫过的对角格子里的环
+function blockingRing(r) {
+  const d = claspDir(r);
+  const d2 = (d + 1) % 4;
+  const cx = r.x + DIR_VEC[d][0] + DIR_VEC[d2][0];
+  const cy = r.y + DIR_VEC[d][1] + DIR_VEC[d2][1];
+  return level.rings.find((x) => !x.gone && x.x === cx && x.y === cy) ?? null;
+}
 
-function startRemoval(r) {
-  const view = ringViews.get(r.id);
-  if (!view) return;
-  const dir = DIRS.find((d) => d.name === r.dir);
-  const pos = view.group.position.clone();
-  view.anim = { t: 0, dur: 0.5, dx: dir.dx, dy: dir.dy, from: pos };
-  activeAnims++;
+// ---------- 动画:碎裂、糖果、特效 ----------
+function shatterRing(id) {
+  const v = ringViews.get(id);
+  const r = ringById.get(id);
+  if (!v) return;
+  const pos = v.group.position.clone();
+  const N = Math.max(4, params.shatterPieces);
+  const seg = (Math.PI * 2) / N;
+  const arcLen = seg * 0.85;
+  const base = v.group.rotation.z;
+  for (let i = 0; i < N; i++) {
+    const mesh = new THREE.Mesh(
+      new THREE.TorusGeometry(params.ringRadius, params.ringThickness, 8, 12, arcLen),
+      v.mat.clone(),
+    );
+    mesh.material.transparent = true;
+    mesh.castShadow = true;
+    const center = base + i * seg + seg / 2;
+    mesh.rotation.z = center - arcLen / 2;
+    mesh.position.copy(pos);
+    fxGroup.add(mesh);
+    const speed = rand(1.2, 2.4);
+    shards.push({
+      mesh,
+      vx: Math.cos(center) * speed,
+      vy: Math.sin(center) * speed + rand(0.5, 1.2),
+      w: rand(-6, 6),
+      life: 0.7,
+      total: 0.7,
+    });
+  }
+  boardGroup.remove(v.group);
+  disposeGroup(v.group);
+  ringViews.delete(id);
   spawnCandies(r, pos);
   spawnEffect(pos, r.color);
+}
+
+function updateShards(dt) {
+  for (let i = shards.length - 1; i >= 0; i--) {
+    const s = shards[i];
+    s.life -= dt;
+    s.vy -= 6 * dt;
+    s.mesh.position.x += s.vx * dt;
+    s.mesh.position.y += s.vy * dt;
+    s.mesh.rotation.z += s.w * dt;
+    s.mesh.material.opacity = Math.max(0, s.life / s.total);
+    if (s.life <= 0) {
+      fxGroup.remove(s.mesh);
+      s.mesh.geometry.dispose();
+      s.mesh.material.dispose();
+      shards.splice(i, 1);
+    }
+  }
 }
 
 function spawnCandies(r, pos) {
@@ -353,7 +469,7 @@ function spawnCandies(r, pos) {
   }
 }
 
-function spawnEffect(pos, colorIndex) {
+function spawnEffect(pos) {
   const count = params.effectParticles;
   const color = new THREE.Color(params.effectColor);
   for (let i = 0; i < count; i++) {
@@ -366,7 +482,7 @@ function spawnEffect(pos, colorIndex) {
     fxGroup.add(s);
     particles.push({ sprite: s, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: params.effectDuration, total: params.effectDuration });
   }
-  // 消失时的冲击环
+  // 碎裂时的冲击环
   const ringMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false });
   const ring = new THREE.Mesh(new THREE.RingGeometry(params.ringRadius * 0.9, params.ringRadius, 48), ringMat);
   ring.position.copy(pos).setZ(0.6);
@@ -375,46 +491,39 @@ function spawnEffect(pos, colorIndex) {
 }
 
 function updateRings(dt) {
+  const toBreak = [];
   for (const [id, v] of ringViews) {
-    // 悬停:边缘高光 + 轻微摆动模拟转动
-    const target = id === hoveredId && !v.anim ? 1 : 0;
+    const r = ringById.get(id);
+
+    // 转动:缓动到目标角度
+    if (v.spinT < 1) {
+      v.spinT = Math.min(1, v.spinT + dt / Math.max(0.01, params.rotateDuration));
+      const e = 1 - (1 - v.spinT) ** 3;
+      v.group.rotation.z = v.spinFrom + (v.spinTo - v.spinFrom) * e;
+    }
+    const spinning = v.spinT < 1;
+
+    // 悬停或转动时显示边缘高光
+    const target = id === hoveredId || spinning ? 1 : 0;
     v.hover += (target - v.hover) * Math.min(1, dt * 10);
     v.hmat.opacity = v.hover * 0.85 * params.highlightStrength;
-    v.mat.emissiveIntensity = v.hover * 0.35 * params.highlightStrength;
-    v.group.rotation.z = Math.sin(performance.now() / 160) * 0.05 * v.hover;
-
     if (v.flash > 0) {
       v.flash -= dt;
-      v.mat.emissiveIntensity = Math.max(v.mat.emissiveIntensity, 0.8);
       v.mat.emissive.set(0xff4444);
+      v.mat.emissiveIntensity = 0.8;
     } else {
       v.mat.emissive.set(params.highlightColor);
+      v.mat.emissiveIntensity = v.hover * 0.35 * params.highlightStrength;
     }
 
-    if (!v.anim) {
-      const r = ringById.get(id);
-      const base = worldPos(r.x, r.y);
-      if (v.shake > 0) v.shake -= dt;
-      v.group.position.x = base.x + (v.shake > 0 ? Math.sin(v.shake * 60) * 0.06 : 0);
-      v.group.position.y = base.y;
-    } else {
-      const a = v.anim;
-      a.t += dt;
-      const k = Math.min(1, a.t / a.dur);
-      const e = k * k;
-      const dist = params.cols + params.rows + 2;
-      v.group.position.set(a.from.x + a.dx * dist * e, a.from.y + a.dy * dist * e, 0);
-      v.group.scale.setScalar(1 - 0.3 * k);
-      v.mat.transparent = true;
-      v.mat.opacity = 1 - k;
-      if (k >= 1) {
-        boardGroup.remove(v.group);
-        disposeGroup(v.group);
-        ringViews.delete(id);
-        activeAnims--;
-      }
-    }
+    if (v.shake > 0) v.shake -= dt;
+    const base = worldPos(r.x, r.y);
+    v.group.position.x = base.x + (v.shake > 0 ? Math.sin(v.shake * 60) * 0.06 : 0);
+    v.group.position.y = base.y;
+
+    if (v.breakAfter && !spinning) toBreak.push(id);
   }
+  for (const id of toBreak) shatterRing(id);
 }
 
 function updateCandies(dt) {
@@ -477,8 +586,12 @@ function updateParticles(dt) {
   }
 }
 
+function remainingRings() {
+  return level ? level.rings.filter((r) => !r.gone).length : 0;
+}
+
 function checkWin() {
-  if (!won && level && alive.size === 0 && activeAnims === 0 && candies.every((c) => c.landed)) {
+  if (!won && level && remainingRings() === 0 && shards.length === 0 && candies.every((c) => c.landed)) {
     won = true;
     setStatus(`通关!共收集 ${collected} 颗糖果。点击"重新生成关卡"可换一关。`);
   }
@@ -527,6 +640,16 @@ function resize() {
   camera.top = halfH;
   camera.bottom = -halfH;
   camera.updateProjectionMatrix();
+
+  const s = Math.max(params.cols, params.rows) + 3;
+  const sc = sun.shadow.camera;
+  sc.left = -s;
+  sc.right = s;
+  sc.top = s;
+  sc.bottom = -s;
+  sc.near = 0.5;
+  sc.far = 30;
+  sc.updateProjectionMatrix();
 }
 
 let last = performance.now();
@@ -534,6 +657,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   updateRings(dt);
+  updateShards(dt);
   updateCandies(dt);
   updateParticles(dt);
   updateFinger(dt);

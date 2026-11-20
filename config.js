@@ -18,7 +18,8 @@ export const SCHEMA = [
     items: [
       { key: 'ringRadius', label: '环半径', type: 'range', min: 0.25, max: 0.5, step: 0.01 },
       { key: 'ringThickness', label: '环粗细', type: 'range', min: 0.06, max: 0.22, step: 0.01 },
-      { key: 'ringOpening', label: '开口角度(度)', type: 'range', min: 40, max: 140, step: 1 },
+      { key: 'ringOpening', label: '缺口角度(度)', type: 'range', min: 40, max: 140, step: 1 },
+      { key: 'shatterPieces', label: '碎裂块数', type: 'int', min: 4, max: 20, step: 1 },
       { key: 'colorA', label: '颜色 1', type: 'color' },
       { key: 'colorB', label: '颜色 2', type: 'color' },
       { key: 'colorC', label: '颜色 3', type: 'color' },
@@ -26,6 +27,15 @@ export const SCHEMA = [
       { key: 'highlightColor', label: '转动边缘高光颜色', type: 'color' },
       { key: 'highlightStrength', label: '高光强度', type: 'range', min: 0, max: 2, step: 0.05 },
       { key: 'ringImage', label: '环造型图片(本地)', type: 'file' },
+    ],
+  },
+  {
+    group: '卡扣与转动',
+    items: [
+      { key: 'claspLength', label: '卡扣长度', type: 'range', min: 0.08, max: 0.4, step: 0.01 },
+      { key: 'claspThickness', label: '卡扣粗细', type: 'range', min: 0.02, max: 0.08, step: 0.005 },
+      { key: 'claspColor', label: '卡扣颜色', type: 'color' },
+      { key: 'rotateDuration', label: '转动时长(秒)', type: 'range', min: 0.05, max: 0.6, step: 0.01 },
     ],
   },
   {
@@ -66,6 +76,11 @@ export const DEFAULTS = {
   ringRadius: 0.36,
   ringThickness: 0.12,
   ringOpening: 90,
+  shatterPieces: 10,
+  claspLength: 0.2,
+  claspThickness: 0.045,
+  claspColor: '#e8e8e8',
+  rotateDuration: 0.18,
   colorA: '#3ec95b',
   colorB: '#b25ce6',
   colorC: '#f5c518',
