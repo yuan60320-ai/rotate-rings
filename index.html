@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rotate Rings</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    body { display: grid; grid-template-columns: 1fr 300px; }
+    #stage { position: relative; overflow: hidden; background: #a9dcf5; }
+    #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    #count { position: absolute; left: 12px; top: 12px; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,.85); color: #1d2b3a; font-size: 18px; font-weight: 600; }
+    #status { position: absolute; left: 96px; top: 12px; right: 12px; padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,.8); color: #1d2b3a; font-size: 14px; }
+    #panel { overflow-y: auto; background: #f7f9fc; border-left: 1px solid #d7e0ea; padding: 8px 12px 24px; box-sizing: border-box; font-size: 13px; color: #1d2b3a; }
+    #panel h2 { font-size: 16px; margin: 8px 0; }
+    #panel h3 { margin: 14px 0 6px; font-size: 14px; border-bottom: 1px solid #d7e0ea; padding-bottom: 4px; }
+    #panel .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    #panel .row { display: grid; grid-template-columns: 1fr 110px 44px; align-items: center; gap: 6px; margin: 4px 0; }
+    #panel .row:has(input[type=color]) { grid-template-columns: 1fr 60px; }
+    #panel .row:has(.file) { grid-template-columns: 1fr; }
+    #panel .file { display: grid; grid-template-columns: 1fr 52px; gap: 4px; align-items: center; }
+    #panel .file small { grid-column: 1 / -1; color: #5d6b7c; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #panel button { padding: 6px 8px; border: 1px solid #b8c4d2; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
+    #panel button:hover { background: #eef4fb; }
+    #panel output { text-align: right; font-variant-numeric: tabular-nums; }
+    #panel input[type=range] { width: 100%; }
+    #panel input[type=file] { font-size: 12px; width: 100%; }
+  </style>
+</head>
+<body>
+  <main id="stage">
+    <div id="count">x 0</div>
+    <div id="status">加载中…</div>
+  </main>
+  <aside id="panel"></aside>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
