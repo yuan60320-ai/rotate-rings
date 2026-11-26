@@ -35,7 +35,6 @@ export const SCHEMA = [
       { key: 'claspLength', label: '卡扣长度', type: 'range', min: 0.08, max: 0.4, step: 0.01 },
       { key: 'claspThickness', label: '卡扣粗细', type: 'range', min: 0.02, max: 0.08, step: 0.005 },
       { key: 'claspColor', label: '卡扣颜色', type: 'color' },
-      { key: 'rotateDuration', label: '转动时长(秒)', type: 'range', min: 0.05, max: 0.6, step: 0.01 },
     ],
   },
   {
@@ -80,7 +79,6 @@ export const DEFAULTS = {
   claspLength: 0.2,
   claspThickness: 0.045,
   claspColor: '#e8e8e8',
-  rotateDuration: 0.18,
   colorA: '#3ec95b',
   colorB: '#b25ce6',
   colorC: '#f5c518',

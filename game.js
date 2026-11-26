@@ -1,17 +1,24 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DEFAULTS } from './config.js';
-import { generateLevel, settle, canRotate, claspDir, DIR_VEC } from './level.js';
+import { generateLevel } from './level.js';
+import { HALF_PI, worldAngle, caughtIds, sweep } from './geom.js';
 import { buildPanel, resetParams } from './ui.js';
 
 const params = structuredClone(DEFAULTS);
 const LAYOUT_KEYS = new Set(['cols', 'rows', 'ringCount', 'seed']);
 const ASSET_SLOT = { ringImage: 'ring', candyImage: 'candy', effectImage: 'effect', fingerImage: 'finger' };
-const HALF_PI = Math.PI / 2;
 const GRAVITY_SCALE = 1.5;
+const SWEEP_STEP = Math.PI / 360;
 
-// 方向 d(0 上 1 右 2 下 3 左)对应的屏幕角度,与 level.js 的顺时针顺序一致
-const worldAngle = (d) => HALF_PI - d * HALF_PI;
+// 几何参数由面板决定,每次使用时现算
+const geo = () => ({
+  R: params.ringRadius,
+  T: params.ringThickness,
+  L: params.claspLength,
+  th: params.claspThickness,
+  gap: THREE.MathUtils.degToRad(params.ringOpening),
+});
 
 const stage = document.getElementById('stage');
 const statusEl = document.getElementById('status');
@@ -139,6 +146,7 @@ function newLevel() {
       rows: params.rows,
       ringCount: params.ringCount,
       seed: params.seed,
+      geo: geo(),
     });
   } catch (err) {
     setStatus(err.message);
@@ -155,7 +163,7 @@ function newLevel() {
   particles.length = 0;
   rebuildBoard();
   updateCount();
-  setStatus(`关卡已生成,共 ${level.rings.length} 个环。点击环可顺时针转 90 度,缺口对准卡扣的环会原地碎掉。`);
+  setStatus(`关卡已生成,共 ${level.rings.length} 个环。按住环拖动可自由转动,缺口对准卡扣后环会自动碎裂。`);
 }
 
 function worldPos(x, y) {
@@ -181,8 +189,8 @@ function rebuildBoard() {
   buildTrack();
   const pal = palette();
   for (const r of level.rings) {
-    if (r.gone) continue;
     addRing(r, pal[r.color]);
+    if (r.gone) retireRingBody(r.id);
   }
 }
 
@@ -229,8 +237,8 @@ function floorLevel() {
   return -params.rows / 2 - 0.9;
 }
 
-// 卡扣:随环旋转的小胶囊,伸向持有者的方向,位于环的前方
-function makeClasp(claspDirIndex) {
+// 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转
+function makeClasps(gl) {
   const len = params.claspLength;
   const th = params.claspThickness;
   const mat = new THREE.MeshPhysicalMaterial({
@@ -239,14 +247,18 @@ function makeClasp(claspDirIndex) {
     clearcoat: 0.6,
     clearcoatRoughness: 0.2,
   });
-  const pivot = new THREE.Group();
-  pivot.rotation.z = worldAngle(claspDirIndex);
-  const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
-  capsule.rotation.z = HALF_PI;
-  capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
-  capsule.castShadow = true;
-  pivot.add(capsule);
-  return { pivot, mat };
+  const group = new THREE.Group();
+  for (const d of [(gl + 1) % 4, (gl + 3) % 4]) {
+    const pivot = new THREE.Group();
+    pivot.rotation.z = worldAngle(d);
+    const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
+    capsule.rotation.z = HALF_PI;
+    capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
+    capsule.castShadow = true;
+    pivot.add(capsule);
+    group.add(pivot);
+  }
+  return group;
 }
 
 function addRing(r, color) {
@@ -257,9 +269,8 @@ function addRing(r, color) {
 
   const group = new THREE.Group();
   group.position.copy(worldPos(r.x, r.y));
-  // 环与卡扣都在组内,组旋转 = -t * 90 度,缺口与卡扣随之转动
-  const spin = -r.t * HALF_PI;
-  group.rotation.z = spin;
+  // 环与卡扣都在组内,组旋转 = theta(逆时针为正),缺口与卡扣随之转动
+  group.rotation.z = r.theta;
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: tex.ring ? 0xffffff : color,
@@ -278,8 +289,8 @@ function addRing(r, color) {
   body.receiveShadow = true;
   group.add(body);
 
-  const clasp = makeClasp(r.cl);
-  group.add(clasp.pivot);
+  const clasps = makeClasps(r.gl);
+  group.add(clasps);
 
   // 边缘高光:悬停或转动时显示
   const hmat = new THREE.MeshBasicMaterial({
@@ -299,16 +310,11 @@ function addRing(r, color) {
     group,
     body,
     mat,
-    clasp,
     hl,
     hmat,
     hover: 0,
     shake: 0,
     flash: 0,
-    spinFrom: spin,
-    spinTo: spin,
-    spinT: 1,
-    breakAfter: false,
   });
 }
 
@@ -341,62 +347,93 @@ function pickRing() {
 renderer.domElement.addEventListener('pointermove', (e) => {
   setPointer(e);
   if (finger) finger.visible = true;
-  hoveredId = pickRing();
+  if (drag) dragRing();
+  else hoveredId = pickRing();
 });
 renderer.domElement.addEventListener('pointerleave', () => {
-  hoveredId = null;
+  if (!drag) hoveredId = null;
   if (finger) finger.visible = false;
 });
 renderer.domElement.addEventListener('pointerdown', (e) => {
   setPointer(e);
-  const id = pickRing();
-  if (id !== null) tryRotate(id);
   if (finger) finger.userData.press = 0.18;
+  if (won) return;
+  const id = pickRing();
+  if (id === null) return;
+  renderer.domElement.setPointerCapture(e.pointerId);
+  drag = { id, lastAngle: pointerAngle(ringById.get(id)) };
+  hoveredId = id;
 });
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
 
-// 点击环:顺时针转 90 度。被旁边的环或卡扣挡住时转不动。
-function tryRotate(id) {
-  if (!level || won) return;
-  const r = ringById.get(id);
-  if (!r || r.gone) return;
-  if (!canRotate(r, level.rings)) {
-    const v = ringViews.get(id);
-    if (v) v.shake = 0.35;
-    const blocker = blockingRing(r);
-    const bv = blocker && ringViews.get(blocker.id);
-    if (bv) bv.flash = 0.45;
-    setStatus('转动被旁边的环或卡扣挡住了,先处理挡住它的环。');
-    return;
-  }
-
-  r.t = (r.t + 1) % 4;
-  const v = ringViews.get(id);
-  if (v) {
-    v.spinFrom = v.group.rotation.z;
-    v.spinTo = v.spinTo - HALF_PI;
-    v.spinT = 0;
-  }
-
-  const before = new Set(level.rings.filter((x) => x.gone).map((x) => x.id));
-  settle(level.rings);
-  const broken = level.rings.filter((x) => x.gone && !before.has(x.id));
-  for (const x of broken) {
-    const bv = ringViews.get(x.id);
-    if (bv) bv.breakAfter = true;
-  }
-  if (broken.length) setStatus(`缺口对准卡扣,${broken.length} 个环碎掉了。`);
+let drag = null;
+function endDrag() {
+  drag = null;
 }
 
-// 卡扣扫过的对角格子里的环
-function blockingRing(r) {
-  const d = claspDir(r);
-  const d2 = (d + 1) % 4;
-  const cx = r.x + DIR_VEC[d][0] + DIR_VEC[d2][0];
-  const cy = r.y + DIR_VEC[d][1] + DIR_VEC[d2][1];
-  return level.rings.find((x) => !x.gone && x.x === cx && x.y === cy) ?? null;
+// 指针相对环圆心的角度(世界坐标平面)
+function pointerAngle(r) {
+  const c = worldPos(r.x, r.y);
+  return Math.atan2(hit.y - c.y, hit.x - c.x);
+}
+
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+// 按住拖动:环跟随指针的角度增量转动,想转多少转多少;被卡扣挡住则停在最后一个可行角度
+function dragRing() {
+  const r = ringById.get(drag.id);
+  const v = ringViews.get(drag.id);
+  if (!r || r.gone || !v) return;
+  const a = pointerAngle(r);
+  const delta = wrapAngle(a - drag.lastAngle);
+  drag.lastAngle = a;
+  if (Math.abs(delta) < 1e-6) return;
+
+  const res = sweep(r, level.rings, geo(), r.theta + delta, SWEEP_STEP);
+  r.theta = res.theta;
+  v.group.rotation.z = r.theta;
+  if (res.broke) {
+    breakRing(drag.id);
+    return;
+  }
+  if (!res.ok) {
+    v.shake = 0.25;
+    flashBlockers(r);
+    setStatus('转动被其他环的卡扣挡住了。');
+  }
+}
+
+// 被卡住的环闪红,提示是哪个环的卡扣挡住了转动
+function flashBlockers(r) {
+  for (const id of caughtIds(r, level.rings, geo())) {
+    const bv = ringViews.get(id);
+    if (bv) bv.flash = 0.45;
+  }
+}
+
+// 缺口对准卡扣:只碎裂这一个环,它自己的卡扣一起消失
+function breakRing(id) {
+  const r = ringById.get(id);
+  r.gone = true;
+  shatterRing(id);
+  drag = null;
+  setStatus('缺口对准卡扣,这个环碎掉了。');
 }
 
 // ---------- 动画:碎裂、糖果、特效 ----------
+// 环碎裂后只移除环身与高光,卡扣组留在原位继续参与判定
+function retireRingBody(id) {
+  const v = ringViews.get(id);
+  v.group.remove(v.body, v.hl);
+  v.body.geometry.dispose();
+  v.hl.geometry.dispose();
+  v.mat.dispose();
+  v.hmat.dispose();
+  v.body = null;
+  v.hl = null;
+}
+
 function shatterRing(id) {
   const v = ringViews.get(id);
   const r = ringById.get(id);
@@ -427,9 +464,7 @@ function shatterRing(id) {
       total: 0.7,
     });
   }
-  boardGroup.remove(v.group);
-  disposeGroup(v.group);
-  ringViews.delete(id);
+  retireRingBody(id);
   spawnCandies(r, pos);
   spawnEffect(pos, r.color);
 }
@@ -491,20 +526,13 @@ function spawnEffect(pos) {
 }
 
 function updateRings(dt) {
-  const toBreak = [];
   for (const [id, v] of ringViews) {
     const r = ringById.get(id);
+    v.group.rotation.z = r.theta;
+    if (r.gone) continue;
 
-    // 转动:缓动到目标角度
-    if (v.spinT < 1) {
-      v.spinT = Math.min(1, v.spinT + dt / Math.max(0.01, params.rotateDuration));
-      const e = 1 - (1 - v.spinT) ** 3;
-      v.group.rotation.z = v.spinFrom + (v.spinTo - v.spinFrom) * e;
-    }
-    const spinning = v.spinT < 1;
-
-    // 悬停或转动时显示边缘高光
-    const target = id === hoveredId || spinning ? 1 : 0;
+    // 悬停或拖动时显示边缘高光
+    const target = id === hoveredId || (drag && drag.id === id) ? 1 : 0;
     v.hover += (target - v.hover) * Math.min(1, dt * 10);
     v.hmat.opacity = v.hover * 0.85 * params.highlightStrength;
     if (v.flash > 0) {
@@ -520,10 +548,7 @@ function updateRings(dt) {
     const base = worldPos(r.x, r.y);
     v.group.position.x = base.x + (v.shake > 0 ? Math.sin(v.shake * 60) * 0.06 : 0);
     v.group.position.y = base.y;
-
-    if (v.breakAfter && !spinning) toBreak.push(id);
   }
-  for (const id of toBreak) shatterRing(id);
 }
 
 function updateCandies(dt) {
