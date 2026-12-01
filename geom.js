@@ -23,7 +23,7 @@ export function angDiff(a, b) {
   return Math.abs(d);
 }
 
-// 环 J 的两个卡扣的世界角度
+// 环 J 的两个卡扣的世界角度:位于缺口两侧(正交方向),随环转动。
 export function claspAngles(J) {
   return [worldAngle((J.gl + 1) % 4) + J.theta, worldAngle((J.gl + 3) % 4) + J.theta];
 }
@@ -77,20 +77,28 @@ export function canBreak(K, rings, geo) {
   return threaded;
 }
 
-// K 从当前角度转到 theta1,每步 step 检查:不能新增被卡住的情况。
-// 中途对准则立即返回 broke=true(环碎裂,停在对准处)。
+// K 从当前角度转到 theta1。途中对准卡扣立即返回 broke=true(环解开,停在对准处)。
+// 卡住判定看的是"整条路径都被卡"而不是瞬时接触:中途瞬时碰到别的卡扣、
+// 但终点没有新增被卡,视为滑过(连续拖动时可挤过);终点被卡则停在最后一个自由角度。
 export function sweep(K, rings, geo, theta1, step) {
   const dir = theta1 >= K.theta ? 1 : -1;
   const startCaught = caughtIds(K, rings, geo);
+  const endCaught = caughtIds({ ...K, theta: theta1 }, rings, geo);
+  const blockedAtEnd = [...endCaught].some((id) => !startCaught.has(id));
   let theta = K.theta;
+  let lastFree = K.theta;
   while (dir * (theta1 - theta) > 1e-9) {
     const next = dir * (theta1 - theta) < step ? theta1 : theta + dir * step;
     const probe = { ...K, theta: next };
-    for (const id of caughtIds(probe, rings, geo)) {
-      if (!startCaught.has(id)) return { ok: false, theta, broke: false };
-    }
     theta = next;
     if (canBreak(probe, rings, geo)) return { ok: true, theta, broke: true };
+    if (!blockedAtEnd) lastFree = theta;
+    else {
+      const c = caughtIds(probe, rings, geo);
+      if (c.size > startCaught.size) return { ok: false, theta: lastFree, broke: false };
+      lastFree = theta;
+    }
   }
+  if (blockedAtEnd) return { ok: false, theta: lastFree, broke: false };
   return { ok: true, theta, broke: false };
 }

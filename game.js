@@ -172,6 +172,7 @@ let level = null;
 const ringById = new Map();
 const ringViews = new Map();
 const shards = [];
+const vanishing = [];
 const candies = [];
 const particles = [];
 let collected = 0;
@@ -198,6 +199,7 @@ function newLevel() {
   won = false;
   fxGroup.clear();
   shards.length = 0;
+  vanishing.length = 0;
   candies.length = 0;
   particles.length = 0;
   rebuildBoard();
@@ -478,8 +480,8 @@ function buildSanta() {
 }
 
 // 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转。
-// 彩块材质模式:用 clasp 贴图平面替换胶囊体
-function makeClasps(gl, colorIdx) {
+// 视频造型:同色方块骑在两环交界处(环弧外缘);材质模式用 clasp 贴图,3D 模式用圆角方块
+function makeClasps(gl, colorIdx, ringColor) {
   const len = params.claspLength;
   const th = params.claspThickness;
   const group = new THREE.Group();
@@ -487,34 +489,35 @@ function makeClasps(gl, colorIdx) {
   let mat = null;
   if (!useMat) {
     mat = new THREE.MeshPhysicalMaterial({
-      color: params.claspColor,
+      color: params.claspFollowColor ? ringColor : params.claspColor,
       roughness: 0.25,
       clearcoat: 0.6,
       clearcoatRoughness: 0.2,
     });
   }
-  for (const d of [(gl + 1) % 4, (gl + 3) % 4]) {
+  // 卡扣方向:缺口两侧的正交方向(与判定一致);方块沿弧向缺口端头偏一点,视觉贴端头
+  for (const d of [gl + 0.85, gl - 0.85]) {
     const pivot = new THREE.Group();
     pivot.rotation.z = worldAngle(d);
     if (useMat) {
-      // 贴图平面:材质图中心在环带半径之外,凸台朝向环心
-      const s = len * 3.2;
+      // 贴图平面骑在交界处:凸台朝环心(块体朝外),沿径向放置
+      const s = len * 3.0;
       const m = new THREE.MeshBasicMaterial({
         map: matTex.clasp.get(MATERIAL_COLORS[colorIdx % MATERIAL_COLORS.length]),
         transparent: true,
         depthWrite: false,
       });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
-      // 材质图中卡扣上部大块贴近环,下部凸台朝外;平面放置使凸台指向外
-      plane.position.set(params.ringRadius + len * 0.45, 0, 0.02);
-      plane.rotation.z = HALF_PI;
+      plane.position.set(params.ringRadius + len * 0.55, 0, 0.02);
+      // 贴图凸台在 -y 方向,旋转使其指向环心
+      plane.rotation.z = -HALF_PI;
       pivot.add(plane);
     } else {
-      const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
-      capsule.rotation.z = HALF_PI;
-      capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
-      capsule.castShadow = true;
-      pivot.add(capsule);
+      // 方块卡扣:骑在环弧上,方块中心落在环体中径,一半嵌入环带
+      const box = new THREE.Mesh(new THREE.BoxGeometry(th * 3.2, th * 3.2, th * 3.4), mat);
+      box.position.set(params.ringRadius, 0, th * 0.9);
+      box.castShadow = true;
+      pivot.add(box);
     }
     group.add(pivot);
   }
@@ -545,7 +548,7 @@ function addRing(r, color) {
     body.rotation.z = worldAngle(r.gl);
     group.add(body);
 
-    const clasps = makeClasps(r.gl, r.color);
+    const clasps = makeClasps(r.gl, r.color, color);
     group.add(clasps);
 
     boardGroup.add(group);
@@ -570,7 +573,7 @@ function addRing(r, color) {
   body.receiveShadow = true;
   group.add(body);
 
-  const clasps = makeClasps(r.gl, r.color);
+  const clasps = makeClasps(r.gl, r.color, color);
   group.add(clasps);
 
   // 边缘高光:悬停或转动时显示
@@ -618,11 +621,23 @@ function setPointer(e) {
 }
 
 function pickRing() {
-  const bodies = [];
-  for (const [id, v] of ringViews) if (!ringById.get(id).gone) bodies.push({ id, mesh: v.body });
-  const hits = raycaster.intersectObjects(bodies.map((b) => b.mesh), false);
-  if (!hits.length) return null;
-  return bodies.find((b) => b.mesh === hits[0].object)?.id ?? null;
+  // 几何拾取:指针到各环圆弧带(半径 R±(T/2+余量))的最短距离,取最近且未消失的环。
+  // 不依赖渲染矩阵与贴图透明区域,重叠时选弧带最近的环。
+  let best = null;
+  let bestDist = Infinity;
+  for (const r of level.rings) {
+    if (r.gone) continue;
+    const c = worldPos(r.x, r.y);
+    const d = Math.hypot(hit.x - c.x, hit.y - c.y);
+    const off = Math.abs(d - params.ringRadius);
+    if (off > params.ringThickness * 1.6) continue;
+    // 距离权重:弧带偏移为主,同一环选离圆心近的(视觉上环体在前)
+    if (off < bestDist) {
+      bestDist = off;
+      best = r.id;
+    }
+  }
+  return best;
 }
 
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -693,18 +708,94 @@ function flashBlockers(r) {
   }
 }
 
-// 缺口对准卡扣:只碎裂这一个环,它自己的卡扣一起消失
+// 缺口对准卡扣:环解开。视频模式 = 整环瞬间消失+小碎片爆散;否则碎成弧段。卡扣留在原位
 function breakRing(id) {
   const r = ringById.get(id);
   r.gone = true;
-  shatterRing(id);
+  if (params.vanishMode) vanishRing(id);
+  else shatterRing(id);
   drag = null;
-  setStatus('缺口对准卡扣,这个环碎掉了。');
+  setStatus('缺口对准卡扣,这个环解开了。');
+}
+
+// 视频消除:整环快速淡出(数十毫秒),小碎片从缺口端头附近爆出
+function vanishRing(id) {
+  const v = ringViews.get(id);
+  const r = ringById.get(id);
+  if (!v) return;
+  const pos = v.group.position.clone();
+  const rot = v.group.rotation.z;
+
+  // 环身挂进 fx 组做快速淡出,卡扣组留在原位
+  const wrapper = new THREE.Group();
+  wrapper.position.copy(pos);
+  wrapper.rotation.z = rot;
+  v.group.remove(v.body);
+  v.body.position.set(0, 0, 0);
+  wrapper.add(v.body);
+  v.body = null;
+  if (v.hl) {
+    v.group.remove(v.hl);
+    v.hl.geometry.dispose();
+    v.hmat.dispose();
+    v.hl = null;
+  }
+  fxGroup.add(wrapper);
+  vanishing.push({ g: wrapper, mat: v.mat, life: params.vanishTime, total: params.vanishTime });
+
+  // 小碎片:从缺口两侧端头附近爆出,小而快
+  const gapA = worldAngle(r.gl) + r.theta;
+  const pal = palette();
+  const color = pal[r.color] || new THREE.Color(params.claspColor);
+  const N = params.burstPieces;
+  for (let i = 0; i < N; i++) {
+    const side = i % 2 === 0 ? 1 : -1;
+    const a = gapA + side * THREE.MathUtils.degToRad(params.ringOpening) * 0.25;
+    const pieceMat = new THREE.MeshBasicMaterial({ color, transparent: true });
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.06), pieceMat);
+    mesh.position.set(
+      pos.x + params.ringRadius * Math.cos(a),
+      pos.y + params.ringRadius * Math.sin(a),
+      0.3,
+    );
+    fxGroup.add(mesh);
+    shards.push({
+      mesh,
+      vx: Math.cos(a) * rand(1.5, 3.5) + side * 0.6,
+      vy: Math.sin(a) * rand(1.5, 3.5) + rand(0.3, 1.2),
+      w: rand(-10, 10),
+      life: 0.45,
+      total: 0.45,
+    });
+  }
+
+  spawnCandies(r, pos);
+}
+
+function updateVanishing(dt) {
+  for (let i = vanishing.length - 1; i >= 0; i--) {
+    const f = vanishing[i];
+    f.life -= dt;
+    const k = Math.max(0, f.life / f.total);
+    f.mat.transparent = true;
+    f.mat.opacity = k;
+    if (f.life <= 0) {
+      fxGroup.remove(f.g);
+      f.g.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+      });
+      f.mat.dispose();
+      vanishing.splice(i, 1);
+    }
+  }
 }
 
 // 自动化测试读取内部状态用;不影响玩法
 window.__rrDebug = {
   broken: () => (level ? level.rings.filter((r) => r.gone).length : 0),
+  state: () =>
+    level ? level.rings.map((r) => ({ id: r.id, x: r.x, y: r.y, theta: r.theta, gl: r.gl, gone: r.gone })) : [],
+  step,
 };
 
 // ---------- 动画:碎裂、糖果、特效 ----------
@@ -927,7 +1018,7 @@ function remainingRings() {
 }
 
 function checkWin() {
-  if (!won && level && remainingRings() === 0 && shards.length === 0 && candies.length === 0) {
+  if (!won && level && remainingRings() === 0 && shards.length === 0 && vanishing.length === 0 && candies.length === 0) {
     won = true;
     setStatus(`通关!共收集 ${collected} 颗糖果。点击"重新生成关卡"可换一关。`);
   }
@@ -1009,11 +1100,9 @@ function resize() {
   sc.updateProjectionMatrix();
 }
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
+function step(dt) {
   updateRings(dt);
+  updateVanishing(dt);
   updateShards(dt);
   updateCandies(dt);
   updateParticles(dt);
@@ -1021,6 +1110,13 @@ function frame(now) {
   updateScene(dt);
   checkWin();
   renderer.render(scene, camera);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  step(dt);
   requestAnimationFrame(frame);
 }
 
