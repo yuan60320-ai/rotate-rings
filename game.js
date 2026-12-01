@@ -6,7 +6,7 @@ import { HALF_PI, worldAngle, caughtIds, sweep } from './geom.js';
 import { buildPanel, resetParams } from './ui.js';
 
 const params = structuredClone(DEFAULTS);
-const LAYOUT_KEYS = new Set(['cols', 'rows', 'ringCount', 'seed']);
+const LAYOUT_KEYS = new Set(["seed"]);
 // 彩块材质:7 色 × (full/gap/clasp),从 assets/materials 加载
 const MATERIAL_COLORS = ['red', 'orange', 'purple', 'blue', 'cyan', 'green', 'yellow'];
 const matTex = { full: new Map(), gap: new Map(), clasp: new Map() };
@@ -181,13 +181,7 @@ let won = false;
 function newLevel() {
   let res;
   try {
-    res = generateLevel({
-      cols: params.cols,
-      rows: params.rows,
-      ringCount: params.ringCount,
-      seed: params.seed,
-      geo: geo(),
-    });
+    res = generateLevel({ seed: params.seed, geo: geo() });
   } catch (err) {
     setStatus(err.message);
     return;
@@ -204,11 +198,12 @@ function newLevel() {
   particles.length = 0;
   rebuildBoard();
   updateCount();
-  setStatus(`关卡已生成,共 ${level.rings.length} 个环。按住环拖动可自由转动,缺口对准卡扣后环会自动碎裂。`);
+  setStatus(`关卡已生成,共 ${level.rings.length} 个环。按住环拖动可自由转动,缺口转到卡扣处环会解开飞出。`);
 }
 
+// 布局固定为视频 3 列网格(坐标含小数行距;y 与视频像素同向,渲染时翻转到屏幕 y)
 function worldPos(x, y) {
-  return new THREE.Vector3(x - (params.cols - 1) / 2, y - (params.rows - 1) / 2, 0);
+  return new THREE.Vector3(x, -(y - 0.25), 0);
 }
 
 // ---------- 棋盘可视化 ----------
@@ -230,9 +225,11 @@ function rebuildBoard() {
   sceneGroup = null;
   bagGroup = null;
   buildScene();
+  // 视频布局的 color 是材质色索引;3D 模式用面板调色板按索引取色
   const pal = palette();
+  const matHex = { 0: '#f04b4b', 2: '#b25ce6', 5: '#3ec95b', 6: '#f5c518' };
   for (const r of level.rings) {
-    addRing(r, pal[r.color]);
+    addRing(r, new THREE.Color(params.useMaterials ? matHex[r.color] || '#f04b4b' : pal[r.color % 4]));
     if (r.gone) retireRingBody(r.id);
   }
 }
@@ -250,7 +247,7 @@ function bagMouthPos() {
 }
 
 function bagY() {
-  return -params.rows / 2 - 1.35;
+  return -1.6;
 }
 
 function poleTexture() {
@@ -278,7 +275,7 @@ function buildScene() {
   sceneGroup = new THREE.Group();
   boardGroup.add(sceneGroup);
 
-  const { cols, rows } = params;
+  const cols = 3, rows = 3.4;
   const rC = 0.85; // 立柱底部弯钩半径
   const poleX = cols / 2 + 0.75 + Math.max(0, params.trackWidth - 1) * 0.4;
   const y0 = bagY() + 0.95; // 弯钩起点高度
@@ -344,7 +341,7 @@ function buildScene() {
 }
 
 function buildSleigh() {
-  const { cols, sleighColor } = params;
+  const cols = 3, sleighColor = params.sleighColor;
   const g = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ color: sleighColor, roughness: 0.4 });
   const goldMat = new THREE.MeshStandardMaterial({ color: 0xd9a13b, roughness: 0.3, metalness: 0.7 });
@@ -474,14 +471,14 @@ function buildSanta() {
     g.scale.setScalar(s);
   }
 
-  const x = Math.min(params.cols / 2 + 1.1, 2.2);
+  const x = Math.min(3 / 2 + 1.1, 2.2);
   g.position.set(x, bagY() - 0.35, 0.3);
   sceneGroup.add(g);
 }
 
-// 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转。
-// 视频造型:同色方块骑在两环交界处(环弧外缘);材质模式用 clasp 贴图,3D 模式用圆角方块
-function makeClasps(gl, colorIdx, ringColor) {
+// 卡扣:按连接表,骑持有环缺口端头、压住目标环弧身,随持有环旋转。
+// 3D 模式:同色圆角方块放在持有环弧与目标环咬合处;材质模式:clasp 贴图平面
+function makeClasps(r, ringColor) {
   const len = params.claspLength;
   const th = params.claspThickness;
   const group = new THREE.Group();
@@ -495,28 +492,31 @@ function makeClasps(gl, colorIdx, ringColor) {
       clearcoatRoughness: 0.2,
     });
   }
-  // 卡扣方向:缺口两侧的正交方向(与判定一致);方块沿弧向缺口端头偏一点,视觉贴端头
-  for (const d of [gl + 0.85, gl - 0.85]) {
+  const links = (level.clasps || []).filter((c) => c.holder === r.id);
+  for (const c of links) {
+    const T0 = ringById.get(c.target);
+    if (!T0) continue;
     const pivot = new THREE.Group();
-    pivot.rotation.z = worldAngle(d);
+    // 卡扣初始朝向:持有环圆心 → 目标环圆心(组旋转时随持有环一起转)
+    pivot.rotation.z = Math.atan2(T0.y - r.y, T0.x - r.x);
     if (useMat) {
-      // 贴图平面骑在交界处:凸台朝环心(块体朝外),沿径向放置
-      const s = len * 3.0;
+      // 贴图平面:骑在持有环缺口端头处,凸台朝目标环
+      const s = len * 3.2;
       const m = new THREE.MeshBasicMaterial({
-        map: matTex.clasp.get(MATERIAL_COLORS[colorIdx % MATERIAL_COLORS.length]),
+        map: matTex.clasp.get(MATERIAL_COLORS[r.color % MATERIAL_COLORS.length]),
         transparent: true,
         depthWrite: false,
       });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
-      plane.position.set(params.ringRadius + len * 0.55, 0, 0.02);
-      // 贴图凸台在 -y 方向,旋转使其指向环心
-      plane.rotation.z = -HALF_PI;
+      plane.position.set(params.ringRadius + len * 0.15, 0, 0.05);
+      plane.renderOrder = 2;
       pivot.add(plane);
     } else {
-      // 方块卡扣:骑在环弧上,方块中心落在环体中径,一半嵌入环带
-      const box = new THREE.Mesh(new THREE.BoxGeometry(th * 3.2, th * 3.2, th * 3.4), mat);
-      box.position.set(params.ringRadius, 0, th * 0.9);
+      // 方块卡扣:中心在持有环弧上(半径 R 处),一半嵌环带、一半伸向目标环
+      const box = new THREE.Mesh(new THREE.BoxGeometry(th * 3.6, th * 2.8, th * 3.4), mat);
+      box.position.set(params.ringRadius + th * 0.2, 0, th * 0.9);
       box.castShadow = true;
+      box.renderOrder = 2;
       pivot.add(box);
     }
     group.add(pivot);
@@ -544,11 +544,11 @@ function addRing(r, color) {
       depthWrite: false,
     });
     const body = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
-    // 材质图缺口在 12 点方向,与逻辑缺口方向 gl 对齐:旋转差
-    body.rotation.z = worldAngle(r.gl);
+    // 贴图缺口在 12 点方向;gl=0(上)对应旋转 0,gl 编号顺时针 → 旋转 = -gl·90°
+    body.rotation.z = -r.gl * HALF_PI;
     group.add(body);
 
-    const clasps = makeClasps(r.gl, r.color, color);
+    const clasps = makeClasps(r, color);
     group.add(clasps);
 
     boardGroup.add(group);
@@ -568,12 +568,13 @@ function addRing(r, color) {
   });
   const body = new THREE.Mesh(new THREE.TorusGeometry(R, T, 20, 96, arc), mat);
   // 缺口位于 gl 方向:弧线从缺口一侧开始
-  body.rotation.z = worldAngle(r.gl) + opening / 2;
+  // 3D 环体:gl=0(上)时 TorusGeometry 弧从 0° 起画,缺口中心对准 -gl·90°
+  body.rotation.z = -r.gl * HALF_PI + opening / 2;
   body.castShadow = true;
   body.receiveShadow = true;
   group.add(body);
 
-  const clasps = makeClasps(r.gl, r.color, color);
+  const clasps = makeClasps(r, color);
   group.add(clasps);
 
   // 边缘高光:悬停或转动时显示
@@ -686,7 +687,7 @@ function dragRing() {
   drag.lastAngle = a;
   if (Math.abs(delta) < 1e-6) return;
 
-  const res = sweep(r, level.rings, geo(), r.theta + delta, SWEEP_STEP);
+  const res = sweep(r, level.rings, geo(), r.theta + delta, SWEEP_STEP, level.clasps || []);
   r.theta = res.theta;
   v.group.rotation.z = r.theta;
   if (res.broke) {
@@ -702,7 +703,7 @@ function dragRing() {
 
 // 被卡住的环闪红,提示是哪个环的卡扣挡住了转动
 function flashBlockers(r) {
-  for (const id of caughtIds(r, level.rings, geo())) {
+  for (const id of caughtIds(r, level.rings, geo(), level.clasps || [])) {
     const bv = ringViews.get(id);
     if (bv) bv.flash = 0.45;
   }
@@ -795,6 +796,7 @@ window.__rrDebug = {
   broken: () => (level ? level.rings.filter((r) => r.gone).length : 0),
   state: () =>
     level ? level.rings.map((r) => ({ id: r.id, x: r.x, y: r.y, theta: r.theta, gl: r.gl, gone: r.gone })) : [],
+  clasps: () => (level ? level.clasps : []),
   step,
 };
 
@@ -1082,14 +1084,14 @@ function resize() {
   const h = stage.clientHeight;
   renderer.setSize(w, h, false);
   const aspect = w / h;
-  const halfH = Math.max(params.rows / 2 + 2.3, (params.cols / 2 + 1.9) / aspect);
+  const halfH = Math.max(2.6, 2.0 / aspect);
   camera.left = -halfH * aspect;
   camera.right = halfH * aspect;
   camera.top = halfH;
   camera.bottom = -halfH;
   camera.updateProjectionMatrix();
 
-  const s = Math.max(params.cols, params.rows) + 3;
+  const s = 6.5;
   const sc = sun.shadow.camera;
   sc.left = -s;
   sc.right = s;
@@ -1134,7 +1136,7 @@ function openPanel() {
 }
 
 function regenerate() {
-  params.seed = 1 + Math.floor(Math.random() * 99998);
+  params.seed = Math.floor(Math.random() * 99999);
   openPanel();
   newLevel();
 }

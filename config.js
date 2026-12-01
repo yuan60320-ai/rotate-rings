@@ -5,10 +5,7 @@ export const SCHEMA = [
   {
     group: '棋盘',
     items: [
-      { key: 'cols', label: '列数', type: 'int', min: 2, max: 5, step: 1 },
-      { key: 'rows', label: '行数', type: 'int', min: 2, max: 6, step: 1 },
-      { key: 'ringCount', label: '环数量', type: 'int', min: 3, max: 18, step: 1 },
-      { key: 'seed', label: '随机种子', type: 'int', min: 1, max: 99999, step: 1 },
+      { key: 'seed', label: '随机种子(0=视频原版布局)', type: 'int', min: 0, max: 99999, step: 1 },
       { key: 'trackWidth', label: '竖向通道宽度', type: 'range', min: 0.6, max: 2, step: 0.05 },
       { key: 'trackColor', label: '通道颜色', type: 'color' },
     ],
@@ -120,16 +117,13 @@ export const SCHEMA = [
 ];
 
 export const DEFAULTS = {
-  cols: 3,
-  rows: 3,
-  ringCount: 7,
-  seed: 1,
+  seed: 0,
   trackWidth: 1.2,
   trackColor: '#f7c948',
   useMaterials: true,
-  ringRadius: 0.44,
+  ringRadius: 0.42,
   ringThickness: 0.12,
-  ringOpening: 90,
+  ringOpening: 60,
   shatterPieces: 10,
   claspLength: 0.2,
   claspThickness: 0.045,
