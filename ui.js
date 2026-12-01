@@ -29,7 +29,27 @@ export function buildPanel(container, params, onChange, onRegenerate, onReset) {
       name.textContent = item.label;
       row.appendChild(name);
 
-      if (item.type === 'range' || item.type === 'int') {
+      if (item.type === 'text') {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = params[item.key] ?? '';
+        input.addEventListener('input', () => {
+          params[item.key] = input.value;
+          onChange(item.key, input.value, { level: false });
+        });
+        row.appendChild(input);
+        row.classList.add('text');
+      } else if (item.type === 'bool') {
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!params[item.key];
+        input.addEventListener('change', () => {
+          params[item.key] = input.checked;
+          onChange(item.key, input.checked, { level: false });
+        });
+        row.appendChild(input);
+        row.classList.add('bool');
+      } else if (item.type === 'range' || item.type === 'int') {
         const input = document.createElement('input');
         input.type = 'range';
         input.min = item.min;

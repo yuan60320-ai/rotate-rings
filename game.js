@@ -7,7 +7,17 @@ import { buildPanel, resetParams } from './ui.js';
 
 const params = structuredClone(DEFAULTS);
 const LAYOUT_KEYS = new Set(['cols', 'rows', 'ringCount', 'seed']);
-const ASSET_SLOT = { ringImage: 'ring', candyImage: 'candy', effectImage: 'effect', fingerImage: 'finger' };
+const HUD_KEYS = new Set([
+  'titleText', 'titleSize', 'titleColor', 'logoText', 'logoColor',
+  'badgeIconText', 'badgeIconColor', 'badgeGlowColor', 'badgeGlowTime',
+]);
+const ASSET_SLOT = {
+  ringImage: 'ring',
+  candyImage: 'candy',
+  effectImage: 'effect',
+  fingerImage: 'finger',
+  santaImage: 'santa',
+};
 const GRAVITY_SCALE = 1.5;
 const SWEEP_STEP = Math.PI / 360;
 
@@ -23,6 +33,21 @@ const geo = () => ({
 const stage = document.getElementById('stage');
 const statusEl = document.getElementById('status');
 const countEl = document.getElementById('count');
+const countNumEl = document.getElementById('countNum');
+const titleEl = document.getElementById('title');
+const logoEl = document.getElementById('logo');
+let badgeGlowUntil = 0;
+
+function applyHud() {
+  titleEl.textContent = params.titleText;
+  titleEl.style.fontSize = `${params.titleSize}px`;
+  titleEl.style.color = params.titleColor;
+  logoEl.textContent = params.logoText;
+  logoEl.style.color = params.logoColor;
+  countEl.querySelector('.icon').textContent = params.badgeIconText;
+  countEl.querySelector('.icon').style.color = params.badgeIconColor;
+  countEl.style.setProperty('--glow', params.badgeGlowColor);
+}
 
 // ---------- 渲染基础 ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -64,6 +89,7 @@ function canvasTex(size, draw) {
 
 const FALLBACK = {
   ring: () => null,
+  santa: () => null,
   candy: () =>
     canvasTex(128, (g, s) => {
       const grd = g.createRadialGradient(s * 0.4, s * 0.35, s * 0.05, s / 2, s / 2, s / 2);
@@ -117,7 +143,7 @@ function loadAsset(key, url) {
 }
 
 function refreshAssets(slot) {
-  if (slot === 'ring') rebuildBoard();
+  if (slot === 'ring' || slot === 'santa') rebuildBoard();
   if (slot === 'finger' && finger) finger.material.map = tex.finger;
 }
 
@@ -186,7 +212,9 @@ function rebuildBoard() {
   if (!level) return;
   disposeGroup(boardGroup);
   ringViews.clear();
-  buildTrack();
+  sceneGroup = null;
+  bagGroup = null;
+  buildScene();
   const pal = palette();
   for (const r of level.rings) {
     addRing(r, pal[r.color]);
@@ -194,47 +222,246 @@ function rebuildBoard() {
   }
 }
 
-function buildTrack() {
-  const { cols, rows, trackWidth, trackColor } = params;
-  const back = new THREE.Mesh(
-    new THREE.PlaneGeometry(cols + 0.8, rows + 0.8),
-    new THREE.MeshBasicMaterial({ color: trackColor, transparent: true, opacity: 0.25 }),
-  );
-  back.position.z = -0.5;
-  boardGroup.add(back);
+// ---------- 场景装饰:糖果棒立柱、滑道、雪橇、礼物袋、圣诞老人 ----------
+// 布局参考视频:左右两根条纹糖果棒,底部向内弯成滑道,通向中央的雪橇与礼物袋;
+// 圣诞老人站在右侧;环的投影落在阴影承接面上。
+let sceneGroup = null;
+let bagGroup = null;
+let bagPulse = 0;
+
+function bagMouthPos() {
+  if (bagGroup) return bagGroup.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+  return new THREE.Vector3(0, bagY() + 0.68, 0.15);
+}
+
+function bagY() {
+  return -params.rows / 2 - 1.35;
+}
+
+function poleTexture() {
+  return canvasTex(128, (g, s) => {
+    const n = Math.max(3, params.poleStripes);
+    const band = s / n;
+    g.fillStyle = params.poleStripeB;
+    g.fillRect(0, 0, s, s);
+    g.fillStyle = params.poleStripeA;
+    // 斜条纹:水平方向随 y 偏移,缠绕到圆柱上呈螺旋糖果纹
+    for (let i = 0; i < n; i++) {
+      g.beginPath();
+      const y = i * band;
+      g.moveTo(0, y + band * 0.5);
+      g.lineTo(s, y + band * 0.5 - band);
+      g.lineTo(s, y + band * 1.5 - band);
+      g.lineTo(0, y + band * 1.5);
+      g.closePath();
+      g.fill();
+    }
+  });
+}
+
+function buildScene() {
+  sceneGroup = new THREE.Group();
+  boardGroup.add(sceneGroup);
+
+  const { cols, rows } = params;
+  const rC = 0.85; // 立柱底部弯钩半径
+  const poleX = cols / 2 + 0.75 + Math.max(0, params.trackWidth - 1) * 0.4;
+  const y0 = bagY() + 0.95; // 弯钩起点高度
+  const topY = rows / 2 + 1.7;
 
   // 只接收阴影的平面:环的投影落在这里
   const shadowCatcher = new THREE.Mesh(
-    new THREE.PlaneGeometry(cols + 3, rows + 3),
+    new THREE.PlaneGeometry(cols + 4, rows + 5),
     new THREE.ShadowMaterial({ opacity: 0.28 }),
   );
   shadowCatcher.position.z = -0.45;
   shadowCatcher.receiveShadow = true;
-  boardGroup.add(shadowCatcher);
+  sceneGroup.add(shadowCatcher);
 
-  const railX = cols / 2 + 0.25 + (trackWidth - 1) * 0.3;
-  const railGeo = new THREE.BoxGeometry(0.14, rows + 0.8, 0.14);
-  const railMat = new THREE.MeshStandardMaterial({ color: trackColor, roughness: 0.5 });
-  for (const sx of [-1, 1]) {
-    const rail = new THREE.Mesh(railGeo, railMat);
-    rail.position.set(sx * railX, 0, -0.2);
-    rail.castShadow = true;
-    boardGroup.add(rail);
+  const poleTex = poleTexture();
+  const poleMat = new THREE.MeshStandardMaterial({ map: poleTex, roughness: 0.35 });
+  const capMat = new THREE.MeshStandardMaterial({ color: params.poleStripeA, roughness: 0.35 });
+
+  if (params.poleShow) {
+    const tube = params.poleThickness / 2;
+    for (const sx of [-1, 1]) {
+      // 垂直立柱
+      const h = topY - y0;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(tube, tube, h, 20), poleMat);
+      pole.position.set(sx * poleX, y0 + h / 2, 0);
+      pole.castShadow = true;
+      sceneGroup.add(pole);
+
+      // 顶端圆球
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(tube * 1.55, 16, 12), capMat);
+      cap.position.set(sx * poleX, topY + tube * 0.6, 0);
+      cap.castShadow = true;
+      sceneGroup.add(cap);
+
+      // 底部 J 形弯钩:从竖直转为朝内水平,通向中央
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(rC, tube, 12, 24, HALF_PI), poleMat);
+      hook.position.set(sx * (poleX - rC), y0, 0);
+      hook.rotation.z = sx === -1 ? Math.PI : -HALF_PI;
+      hook.castShadow = true;
+      sceneGroup.add(hook);
+    }
   }
 
-  const floorY = floorLevel();
-  const sleigh = new THREE.Mesh(
-    new THREE.BoxGeometry(cols * 0.9, 0.5, 0.4),
-    new THREE.MeshStandardMaterial({ color: 0x9e2a2a, roughness: 0.6 }),
-  );
-  sleigh.position.set(0, floorY - 0.25, 0);
-  sleigh.castShadow = true;
-  sleigh.receiveShadow = true;
-  boardGroup.add(sleigh);
+  // 滑道:弯钩末端的水平浅槽,通向礼物袋
+  if (params.slideShow) {
+    const slideMat = new THREE.MeshStandardMaterial({ color: params.slideColor, roughness: 0.45 });
+    const slideLen = poleX - rC - 0.3;
+    for (const sx of [-1, 1]) {
+      const slide = new THREE.Mesh(
+        new THREE.BoxGeometry(slideLen, 0.07, params.poleThickness * 1.6),
+        slideMat,
+      );
+      slide.position.set(sx * (poleX - rC - slideLen / 2 - 0.0), y0 - rC + 0.04, 0);
+      slide.castShadow = true;
+      slide.receiveShadow = true;
+      sceneGroup.add(slide);
+    }
+  }
+
+  if (params.sleighShow) buildSleigh();
+  if (params.bagShow) buildBag();
+  if (params.santaShow) buildSanta();
 }
 
-function floorLevel() {
-  return -params.rows / 2 - 0.9;
+function buildSleigh() {
+  const { cols, sleighColor } = params;
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: sleighColor, roughness: 0.4 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xd9a13b, roughness: 0.3, metalness: 0.7 });
+
+  const w = Math.min(cols * 0.9, 2.2);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(w, 0.34, 0.55), bodyMat);
+  body.position.y = 0.1;
+  body.castShadow = true;
+  g.add(body);
+
+  // 高靠背与前端卷曲
+  const back = new THREE.Mesh(new THREE.BoxGeometry(w * 0.9, 0.42, 0.5), bodyMat);
+  back.position.set(-w * 0.38, 0.34, 0);
+  back.rotation.z = 0.12;
+  back.castShadow = true;
+  g.add(back);
+
+  const curl = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.05, 10, 20, Math.PI * 1.5), bodyMat);
+  curl.position.set(w * 0.48, 0.3, 0);
+  curl.castShadow = true;
+  g.add(curl);
+
+  // 滑板
+  const runner = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, 0.05, 0.07), goldMat);
+  for (const z of [0.22, -0.22]) {
+    const r = runner.clone();
+    r.position.set(0, -0.14, z);
+    g.add(r);
+  }
+  const skid = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.035, 8, 14, Math.PI), goldMat);
+  skid.position.set(w * 0.48 + 0.08, -0.11, 0.22);
+  skid.rotation.y = HALF_PI;
+  g.add(skid.clone());
+  g.children[g.children.length - 1].position.z = -0.22;
+
+  g.position.set(0, bagY() - 0.35, 0);
+  sceneGroup.add(g);
+}
+
+function buildBag() {
+  bagGroup = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: params.bagColor, roughness: 0.8 });
+  // 布袋轮廓:底部圆润,颈部收紧,袋口外翻
+  const pts = [
+    new THREE.Vector2(0.02, 0),
+    new THREE.Vector2(0.3, 0.02),
+    new THREE.Vector2(0.4, 0.18),
+    new THREE.Vector2(0.34, 0.42),
+    new THREE.Vector2(0.2, 0.56),
+    new THREE.Vector2(0.17, 0.66),
+    new THREE.Vector2(0.26, 0.74),
+    new THREE.Vector2(0.28, 0.8),
+  ];
+  const sack = new THREE.Mesh(new THREE.LatheGeometry(pts, 24), mat);
+  sack.castShadow = true;
+  bagGroup.add(sack);
+
+  const mouthMat = new THREE.MeshStandardMaterial({ color: params.bagColor, roughness: 0.8 });
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.26, 0.05, 10, 22), mouthMat);
+  mouth.position.y = 0.8;
+  mouth.rotation.x = HALF_PI;
+  mouth.scale.set(1, 1, 0.55);
+  bagGroup.add(mouth);
+
+  bagGroup.position.set(0, bagY() - 0.12, 0.15);
+  sceneGroup.add(bagGroup);
+}
+
+function buildSanta() {
+  const g = new THREE.Group();
+  const s = params.santaScale;
+
+  if (params.santaImage) {
+    const mat = new THREE.SpriteMaterial({ map: tex.santa, transparent: true });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.1 * s, 1.4 * s, 1);
+    g.add(sprite);
+  } else {
+    const red = new THREE.MeshStandardMaterial({ color: 0xc03434, roughness: 0.6 });
+    const white = new THREE.MeshStandardMaterial({ color: 0xf6f6f6, roughness: 0.8 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xf4c3a0, roughness: 0.7 });
+
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.2, 6, 12), red);
+    body.position.y = 0.3;
+    body.castShadow = true;
+    g.add(body);
+
+    const trim = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.035, 8, 18), white);
+    trim.rotation.x = HALF_PI;
+    trim.position.y = 0.2;
+    g.add(trim);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 12), skin);
+    head.position.y = 0.62;
+    head.castShadow = true;
+    g.add(head);
+
+    const beard = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), white);
+    beard.scale.set(1, 0.85, 0.72);
+    beard.position.set(0, 0.545, 0.045);
+    g.add(beard);
+
+    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.17, 12), red);
+    hat.position.set(0.02, 0.76, 0);
+    hat.rotation.z = -0.28;
+    g.add(hat);
+
+    const brim = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.028, 8, 16), white);
+    brim.rotation.x = HALF_PI;
+    brim.position.set(0, 0.695, 0);
+    g.add(brim);
+
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), white);
+    pom.position.set(-0.09, 0.83, 0);
+    g.add(pom);
+
+    // 手臂略微抬起(参考视频)
+    for (const sx of [-1, 1]) {
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.16, 4, 8), red);
+      arm.position.set(sx * 0.19, 0.36, 0.03);
+      arm.rotation.z = sx * -0.85;
+      g.add(arm);
+      const mitten = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), white);
+      mitten.position.set(sx * 0.265, 0.45, 0.03);
+      g.add(mitten);
+    }
+    g.scale.setScalar(s);
+  }
+
+  const x = Math.min(params.cols / 2 + 1.1, 2.2);
+  g.position.set(x, bagY() - 0.35, 0.3);
+  sceneGroup.add(g);
 }
 
 // 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转
@@ -421,6 +648,11 @@ function breakRing(id) {
   setStatus('缺口对准卡扣,这个环碎掉了。');
 }
 
+// 自动化测试读取内部状态用;不影响玩法
+window.__rrDebug = {
+  broken: () => (level ? level.rings.filter((r) => r.gone).length : 0),
+};
+
 // ---------- 动画:碎裂、糖果、特效 ----------
 // 环碎裂后只移除环身与高光,卡扣组留在原位继续参与判定
 function retireRingBody(id) {
@@ -500,7 +732,7 @@ function spawnCandies(r, pos) {
     sprite.scale.set(0.28, 0.28, 1);
     sprite.position.copy(pos).add(new THREE.Vector3(rand(-0.15, 0.15), rand(-0.1, 0.1), 0.5));
     fxGroup.add(sprite);
-    candies.push({ sprite, vx: rand(-1.2, 1.2), vy: rand(0.5, 2.0), bounces: 0, landed: false, life: 0 });
+    candies.push({ sprite, vx: rand(-1.2, 1.2), vy: rand(0.5, 2.0), phase: 'fly', life: 0 });
   }
 }
 
@@ -551,31 +783,42 @@ function updateRings(dt) {
   }
 }
 
+// 糖果三段:抛出(重力)→ 归位(朝袋口加速)→ 被收集(缩放淡出,袋口脉动,计数发光)
 function updateCandies(dt) {
-  const floorY = floorLevel() + 0.25;
   const g = params.candyFallSpeed * GRAVITY_SCALE;
+  const mouth = bagMouthPos();
+  const homeY = mouth.y;
   for (let i = candies.length - 1; i >= 0; i--) {
     const c = candies[i];
-    if (!c.landed) {
+    const p = c.sprite.position;
+    if (c.phase === 'fly') {
       c.vy -= g * dt;
-      c.sprite.position.x += c.vx * dt;
-      c.sprite.position.y += c.vy * dt;
-      if (c.sprite.position.y <= floorY) {
-        c.sprite.position.y = floorY;
-        c.bounces++;
-        c.vy = -c.vy * 0.35;
-        c.vx *= 0.6;
-        if (Math.abs(c.vy) < 0.4 || c.bounces >= 2) {
-          c.landed = true;
-          collected++;
-          updateCount();
-        }
+      p.x += c.vx * dt;
+      p.y += c.vy * dt;
+      // 掉到袋口高度后转为朝袋口归位
+      if (c.vy < 0 && p.y <= homeY + 0.5) {
+        c.phase = 'home';
+        c.t = 0;
+      }
+    } else if (c.phase === 'home') {
+      c.t += dt;
+      const k = Math.min(1, dt * (3 + c.t * 6));
+      p.x += (mouth.x - p.x) * k;
+      p.y += (mouth.y - p.y) * k;
+      p.z += (0.15 - p.z) * k;
+      if (Math.hypot(p.x - mouth.x, p.y - mouth.y) < 0.12) {
+        c.phase = 'in';
+        c.life = 0;
+        collected++;
+        updateCount(true);
+        bagPulse = 0.35;
       }
     } else {
       c.life += dt;
-      const k = Math.max(0, 1 - c.life / 0.4);
-      c.sprite.material.opacity = k;
-      if (k <= 0) {
+      const s = Math.max(0, 1 - c.life / 0.25);
+      c.sprite.scale.setScalar(0.28 * s);
+      c.sprite.material.opacity = s;
+      if (s <= 0) {
         fxGroup.remove(c.sprite);
         c.sprite.material.dispose();
         candies.splice(i, 1);
@@ -616,9 +859,26 @@ function remainingRings() {
 }
 
 function checkWin() {
-  if (!won && level && remainingRings() === 0 && shards.length === 0 && candies.every((c) => c.landed)) {
+  if (!won && level && remainingRings() === 0 && shards.length === 0 && candies.length === 0) {
     won = true;
     setStatus(`通关!共收集 ${collected} 颗糖果。点击"重新生成关卡"可换一关。`);
+  }
+}
+
+// 场景动态:袋口接糖时脉动张开、徽章发光超时熄灭
+function updateScene(dt) {
+  if (bagPulse > 0) {
+    bagPulse -= dt;
+    const k = Math.max(0, bagPulse / 0.35);
+    const open = 1 + params.bagOpenScale * k * 0.6;
+    if (bagGroup) {
+      bagGroup.children[1].scale.set(open, open * 0.55, 1);
+    }
+  } else if (bagGroup) {
+    bagGroup.children[1].scale.set(1, 0.55, 1);
+  }
+  if (countEl.classList.contains('glow') && performance.now() > badgeGlowUntil) {
+    countEl.classList.remove('glow');
   }
 }
 
@@ -645,8 +905,12 @@ function setStatus(text) {
   statusEl.textContent = text;
 }
 
-function updateCount() {
-  countEl.textContent = `x ${collected}`;
+function updateCount(glow) {
+  countNumEl.textContent = `x ${collected}`;
+  if (glow) {
+    badgeGlowUntil = performance.now() + params.badgeGlowTime * 1000;
+    countEl.classList.add('glow');
+  }
 }
 
 function rand(a, b) {
@@ -659,7 +923,7 @@ function resize() {
   const h = stage.clientHeight;
   renderer.setSize(w, h, false);
   const aspect = w / h;
-  const halfH = Math.max(params.rows / 2 + 1.5, (params.cols / 2 + 1.0) / aspect);
+  const halfH = Math.max(params.rows / 2 + 2.3, (params.cols / 2 + 1.9) / aspect);
   camera.left = -halfH * aspect;
   camera.right = halfH * aspect;
   camera.top = halfH;
@@ -686,6 +950,7 @@ function frame(now) {
   updateCandies(dt);
   updateParticles(dt);
   updateFinger(dt);
+  updateScene(dt);
   checkWin();
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
@@ -695,6 +960,7 @@ function frame(now) {
 function onParamChange(key, value) {
   if (ASSET_SLOT[key]) return loadAsset(key, value);
   if (key === 'bgColor' || key === 'bgImage') return applyBackground();
+  if (HUD_KEYS.has(key)) return applyHud();
   if (LAYOUT_KEYS.has(key)) return newLevel();
   rebuildBoard();
 }
@@ -721,6 +987,7 @@ function resetAll() {
 window.addEventListener('resize', resize);
 createFinger();
 applyBackground();
+applyHud();
 resize();
 openPanel();
 newLevel();

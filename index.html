@@ -9,8 +9,12 @@
     body { display: grid; grid-template-columns: 1fr 300px; }
     #stage { position: relative; overflow: hidden; background: #a9dcf5; }
     #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    #count { position: absolute; left: 12px; top: 12px; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,.85); color: #1d2b3a; font-size: 18px; font-weight: 600; }
-    #status { position: absolute; left: 96px; top: 12px; right: 12px; padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,.8); color: #1d2b3a; font-size: 14px; }
+    #count { position: absolute; left: 14px; bottom: 14px; width: 74px; height: 74px; border-radius: 50%; background: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.18); display: grid; place-items: center; align-content: center; gap: 2px; font-size: 17px; font-weight: 700; color: #1d2b3a; transition: box-shadow .25s; }
+    #count .icon { font-size: 24px; line-height: 1; }
+    #count.glow { box-shadow: 0 0 18px 6px var(--glow); }
+    #title { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); font-weight: 800; white-space: nowrap; text-shadow: 0 1px 3px rgba(255,255,255,.7); pointer-events: none; }
+    #logo { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); font-weight: 800; font-size: 20px; letter-spacing: .5px; opacity: .85; pointer-events: none; }
+    #status { position: absolute; left: 12px; top: 44px; max-width: 70%; padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,.8); color: #1d2b3a; font-size: 14px; pointer-events: none; }
     #panel { overflow-y: auto; background: #f7f9fc; border-left: 1px solid #d7e0ea; padding: 8px 12px 24px; box-sizing: border-box; font-size: 13px; color: #1d2b3a; }
     #panel h2 { font-size: 16px; margin: 8px 0; }
     #panel h3 { margin: 14px 0 6px; font-size: 14px; border-bottom: 1px solid #d7e0ea; padding-bottom: 4px; }
@@ -25,11 +29,16 @@
     #panel output { text-align: right; font-variant-numeric: tabular-nums; }
     #panel input[type=range] { width: 100%; }
     #panel input[type=file] { font-size: 12px; width: 100%; }
+    #panel .row.text { grid-template-columns: 1fr; }
+    #panel .row.text input { width: 100%; box-sizing: border-box; }
+    #panel .row.bool { grid-template-columns: 1fr 20px; }
   </style>
 </head>
 <body>
   <main id="stage">
-    <div id="count">x 0</div>
+    <div id="title">Untie all the rings</div>
+    <div id="count"><span class="icon">★</span><span id="countNum">x 0</span></div>
+    <div id="logo">Rotate Rings</div>
     <div id="status">加载中…</div>
   </main>
   <aside id="panel"></aside>
