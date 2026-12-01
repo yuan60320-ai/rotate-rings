@@ -201,9 +201,9 @@ function newLevel() {
   setStatus(`关卡已生成,共 ${level.rings.length} 个环。按住环拖动可自由转动,缺口转到卡扣处环会解开飞出。`);
 }
 
-// 布局固定为视频 3 列网格(坐标含小数行距;y 与视频像素同向,渲染时翻转到屏幕 y)
+// 布局坐标已按视频测量换算(y 已翻转为渲染方向,红在上)
 function worldPos(x, y) {
-  return new THREE.Vector3(x, -(y - 0.25), 0);
+  return new THREE.Vector3(x, y, 0);
 }
 
 // ---------- 棋盘可视化 ----------
@@ -247,7 +247,7 @@ function bagMouthPos() {
 }
 
 function bagY() {
-  return -1.6;
+  return -4.2;
 }
 
 function poleTexture() {
@@ -275,15 +275,15 @@ function buildScene() {
   sceneGroup = new THREE.Group();
   boardGroup.add(sceneGroup);
 
-  const cols = 3, rows = 3.4;
+  const cols = 3.4, rows = 8.6;
   const rC = 0.85; // 立柱底部弯钩半径
-  const poleX = cols / 2 + 0.75 + Math.max(0, params.trackWidth - 1) * 0.4;
+  const poleX = 3.4;
   const y0 = bagY() + 0.95; // 弯钩起点高度
-  const topY = rows / 2 + 1.7;
+  const topY = 5.6;
 
   // 只接收阴影的平面:环的投影落在这里
   const shadowCatcher = new THREE.Mesh(
-    new THREE.PlaneGeometry(cols + 4, rows + 5),
+    new THREE.PlaneGeometry(9, 13),
     new THREE.ShadowMaterial({ opacity: 0.28 }),
   );
   shadowCatcher.position.z = -0.45;
@@ -476,8 +476,9 @@ function buildSanta() {
   sceneGroup.add(g);
 }
 
-// 卡扣:按连接表,骑持有环缺口端头、压住目标环弧身,随持有环旋转。
-// 3D 模式:同色圆角方块放在持有环弧与目标环咬合处;材质模式:clasp 贴图平面
+// 卡扣:按连接表。视频结构:持有环同色的横向圆角长方块(约 1.5:1),
+// 骑在目标环弧的正上方(遮挡目标环弧),通过短窄颈连到持有环弧;
+// 放置在持有环与目标环圆心连线上、靠近目标环弧的位置,随持有环旋转。
 function makeClasps(r, ringColor) {
   const len = params.claspLength;
   const th = params.claspThickness;
@@ -497,26 +498,51 @@ function makeClasps(r, ringColor) {
     const T0 = ringById.get(c.target);
     if (!T0) continue;
     const pivot = new THREE.Group();
-    // 卡扣初始朝向:持有环圆心 → 目标环圆心(组旋转时随持有环一起转)
-    pivot.rotation.z = Math.atan2(T0.y - r.y, T0.x - r.x);
+    // 卡扣朝向:持有环圆心 → 目标环圆心(随持有环的组旋转;布局坐标即渲染坐标)
+    const a0 = Math.atan2(T0.y - r.y, T0.x - r.x);
+    pivot.rotation.z = a0;
+    // 持有环→目标环的圆心距(布局坐标),换算为渲染半径上的位置
+    const dist = Math.hypot(T0.x - r.x, T0.y - r.y);
+    const R = params.ringRadius;
+    // 卡扣中心:目标环弧附近(距持有环心 = dist - R,即压在目标环的弧带上)
+    const claspR = Math.max(R * 0.4, dist - R);
     if (useMat) {
-      // 贴图平面:骑在持有环缺口端头处,凸台朝目标环
-      const s = len * 3.2;
+      // 贴图:卡扣图里方块约占图边 21%(2048 图中约 430px)。
+      // 平面尺寸 = 卡扣视觉长 len 的 2 倍再除以 0.21
+      const s = len / 0.21;
       const m = new THREE.MeshBasicMaterial({
         map: matTex.clasp.get(MATERIAL_COLORS[r.color % MATERIAL_COLORS.length]),
         transparent: true,
         depthWrite: false,
       });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
-      plane.position.set(params.ringRadius + len * 0.15, 0, 0.05);
-      plane.renderOrder = 2;
+      plane.position.set(claspR, 0, 0.06);
+      plane.rotation.z = -HALF_PI;
+      plane.renderOrder = 3;
       pivot.add(plane);
     } else {
-      // 方块卡扣:中心在持有环弧上(半径 R 处),一半嵌环带、一半伸向目标环
-      const box = new THREE.Mesh(new THREE.BoxGeometry(th * 3.6, th * 2.8, th * 3.4), mat);
-      box.position.set(params.ringRadius + th * 0.2, 0, th * 0.9);
+      // 横向圆角长方块,长边沿目标环弧切向(即垂直于 pivot 的 x 轴)
+      const shape = new THREE.Shape();
+      const w = len * 0.5; // 半宽
+      const h = len * 0.35; // 半高
+      const rr = th * 0.55;
+      shape.moveTo(-w + rr, -h);
+      shape.lineTo(w - rr, -h);
+      shape.quadraticCurveTo(w, -h, w, -h + rr);
+      shape.lineTo(w, h - rr);
+      shape.quadraticCurveTo(w, h, w - rr, h);
+      shape.lineTo(-w + rr, h);
+      shape.quadraticCurveTo(-w, h, -w, h - rr);
+      shape.lineTo(-w, -h + rr);
+      shape.quadraticCurveTo(-w, -h, -w + rr, -h);
+      const box = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(shape, { depth: th * 1.2, bevelEnabled: false }),
+        mat,
+      );
+      box.rotation.z = HALF_PI; // 长边转为垂直 pivot 轴向(沿目标弧切向)
+      box.position.set(claspR, 0, th * 1.1);
       box.castShadow = true;
-      box.renderOrder = 2;
+      box.renderOrder = 3;
       pivot.add(box);
     }
     group.add(pivot);
@@ -537,7 +563,9 @@ function addRing(r, color) {
 
   // 彩块材质模式:整张贴图平面(材质自带缺口、质感、光影)
   if (params.useMaterials && matTex.gap.size > 0) {
-    const s = (R + T) * 2.6;
+    // 材质图内环外径约占图边 79%(2048 图中约 1610px),平面尺寸按此校准,
+    // 使贴图环的实际外径 = R + T/2
+    const s = (R + T / 2) * 2 / 0.79 * 0.9;
     const m = new THREE.MeshBasicMaterial({
       map: matTex.gap.get(MATERIAL_COLORS[r.color % MATERIAL_COLORS.length]),
       transparent: true,
@@ -1084,14 +1112,14 @@ function resize() {
   const h = stage.clientHeight;
   renderer.setSize(w, h, false);
   const aspect = w / h;
-  const halfH = Math.max(2.6, 2.0 / aspect);
+  const halfH = Math.max(5.6, 3.0 / aspect);
   camera.left = -halfH * aspect;
   camera.right = halfH * aspect;
   camera.top = halfH;
   camera.bottom = -halfH;
   camera.updateProjectionMatrix();
 
-  const s = 6.5;
+  const s = 12;
   const sc = sun.shadow.camera;
   sc.left = -s;
   sc.right = s;

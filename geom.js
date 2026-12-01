@@ -39,20 +39,17 @@ export function claspAngleTo(holder, target) {
 // 'none'     持有环已把卡扣转离 target(不接触)
 export function claspEffect(holder, target, geo) {
   if (!holder || !target) return 'none';
+  // 卡扣当前指向(随持有环转动,从持有环心指向目标方向)
   const phi = claspAngleTo(holder, target);
-  // 卡扣尖端最远可及位置:持有环半径 + 卡扣长
-  const reach = geo.R + geo.L;
-  const tipX = holder.x + reach * Math.cos(phi);
-  const tipY = holder.y + reach * Math.sin(phi);
-  // 接触判定:卡扣尖端落在目标环弧带附近(圆心距 ≈ 环半径 ± 容差)
-  const d = Math.hypot(tipX - target.x, tipY - target.y);
-  const tol = geo.T + geo.L * 0.6;
-  if (Math.abs(d - geo.R) > tol) return 'none';
-  // 卡扣相对 target 圆心的方向
-  const alpha = Math.atan2(holder.y - target.y, holder.x - target.x);
+  // 卡扣相对目标圆心的方位 = phi 的反方向(卡扣贴在目标环朝向持有环的一侧)
+  const fromT = phi + Math.PI;
+  // 目标环缺口中心方向
   const gapT = worldAngle(target.gl) + target.theta;
-  // 卡扣落在 target 缺口张角内 → 对准;否则压住弧身
-  if (angDiff(alpha, gapT) <= geo.gap / 2 + 0.15) return 'threaded';
+  // 转离判定:持有环转太多后,卡扣不再压在目标环上(方位角偏离超过 ~75°)
+  const baseFromT = Math.atan2(holder.y - target.y, holder.x - target.x);
+  if (angDiff(fromT, baseFromT) > 1.3) return 'none';
+  // 卡扣方位落在 target 缺口张角内 → 对准(可滑脱);否则压住弧身
+  if (angDiff(fromT, gapT) <= geo.gap / 2 + 0.15) return 'threaded';
   return 'caught';
 }
 

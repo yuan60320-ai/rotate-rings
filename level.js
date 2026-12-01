@@ -13,7 +13,9 @@ import { HALF_PI, canBreak, sweep } from './geom.js';
 
 export { DIR_VEC } from './geom.js';
 
-export const DEFAULT_GEO = { R: 0.36, T: 0.12, L: 0.2, th: 0.045, gap: (Math.PI / 180) * 60 };
+// 几何(与布局同一比例,1 格=50px):外径半径 52px→R=1.04;管厚 15px→T=0.3;
+// 卡扣长边约 50px→L=1.0;缺口 60°
+export const DEFAULT_GEO = { R: 0.88, T: 0.26, L: 0.44, th: 0.14, gap: (Math.PI / 180) * 60 };
 
 // 求解器中环的单次转动为 90 度,途中按 10 度检查
 const SUB_STEP = Math.PI / 18;
@@ -34,20 +36,22 @@ const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;
 // 材质颜色索引:red=0 orange=1 purple=2 blue=3 cyan=4 green=5 yellow=6
 const C_RED = 0, C_PURPLE = 2, C_GREEN = 5, C_YELLOW = 6;
 
-// 视频开局布局(几何比例):环心列 x = -1, 0, 1;行 y 按视频像素比例
-// 视频像素:R 行 y=420(上),G 侧行 y=690、G2 行 y=570、P 侧行 y=975、P2 行 y=840、Y 行 y=1125
-// 以 180px=1 格换算并取 G2 行为 y=-0.55、G 侧行 y=0、P2 y=0.6、P 侧行 y=1.05、R 行 y=-1.05、Y 行 y=1.6
+// 视频开局布局(逐像素测量,360x640 原始帧,1 格 = 50px):
+// 环心像素:R1(180,140)、R2(265,140)、G1(180,242)、G2(178,192)、G3(267,242)、
+//           P1(180,390)、P2(178,340)、P3(267,390)、Y(222,507);环外径半径 52px、管厚 15px。
+// 坐标换算:x'=(x-222)/50, y'=-(y-340)/50(翻转使红在上)。
+// 相邻圆心距≈85-102px≈2R,弧只在卡扣附近轻微咬合,与视频一致。
 const VIDEO_LAYOUT = [
-  // id, x, y, gl(缺口朝向), color
-  { id: 0, x: -1, y: -1.0, gl: UP, color: C_RED }, // R1 左上红
-  { id: 1, x: 1, y: -1.0, gl: UP, color: C_RED }, // R2 右上红
-  { id: 2, x: -1, y: 0.1, gl: LEFT, color: C_GREEN }, // G1 左绿
-  { id: 3, x: 0, y: -0.35, gl: UP, color: C_GREEN }, // G2 中上绿
-  { id: 4, x: 1, y: 0.1, gl: RIGHT, color: C_GREEN }, // G3 右绿
-  { id: 5, x: -1, y: 0.75, gl: LEFT, color: C_PURPLE }, // P1 左紫
-  { id: 6, x: 0, y: 0.3, gl: UP, color: C_PURPLE }, // P2 中紫
-  { id: 7, x: 1, y: 0.75, gl: RIGHT, color: C_PURPLE }, // P3 右紫
-  { id: 8, x: 0, y: 1.3, gl: DOWN, color: C_YELLOW }, // Y1 黄
+  // id, x, y, gl(缺口朝向), color —— 左中右三列(x=-0.87/0/0.87),中列环嵌在侧列环之间
+  { id: 0, x: -0.87, y: 4.0, gl: UP, color: C_RED }, // R1 左上红
+  { id: 1, x: 0.87, y: 4.0, gl: UP, color: C_RED }, // R2 右上红
+  { id: 2, x: -0.87, y: 2.0, gl: LEFT, color: C_GREEN }, // G1 左绿
+  { id: 3, x: 0.0, y: 3.0, gl: UP, color: C_GREEN }, // G2 中绿(嵌在 G1/G3 之间偏上)
+  { id: 4, x: 0.87, y: 2.0, gl: RIGHT, color: C_GREEN }, // G3 右绿
+  { id: 5, x: -0.87, y: 0.2, gl: LEFT, color: C_PURPLE }, // P1 左紫
+  { id: 6, x: 0.0, y: 1.1, gl: UP, color: C_PURPLE }, // P2 中紫(嵌在 P1/P3 之间)
+  { id: 7, x: 0.87, y: 0.2, gl: RIGHT, color: C_PURPLE }, // P3 右紫
+  { id: 8, x: 0.0, y: -1.0, gl: DOWN, color: C_YELLOW }, // Y1 黄
 ];
 
 // 卡扣连接表:持有环(卡扣随它转、骑其缺口端头) → 目标环(被压住弧身)
