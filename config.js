@@ -16,6 +16,7 @@ export const SCHEMA = [
   {
     group: '环',
     items: [
+      { key: 'useMaterials', label: '使用彩块材质(本地素材)', type: 'bool' },
       { key: 'ringRadius', label: '环半径', type: 'range', min: 0.25, max: 0.5, step: 0.01 },
       { key: 'ringThickness', label: '环粗细', type: 'range', min: 0.06, max: 0.22, step: 0.01 },
       { key: 'ringOpening', label: '缺口角度(度)', type: 'range', min: 40, max: 140, step: 1 },
@@ -116,6 +117,7 @@ export const DEFAULTS = {
   seed: 1,
   trackWidth: 1.2,
   trackColor: '#f7c948',
+  useMaterials: true,
   ringRadius: 0.36,
   ringThickness: 0.12,
   ringOpening: 90,

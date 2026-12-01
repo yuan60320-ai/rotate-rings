@@ -7,6 +7,9 @@ import { buildPanel, resetParams } from './ui.js';
 
 const params = structuredClone(DEFAULTS);
 const LAYOUT_KEYS = new Set(['cols', 'rows', 'ringCount', 'seed']);
+// 彩块材质:7 色 × (full/gap/clasp),从 assets/materials 加载
+const MATERIAL_COLORS = ['red', 'orange', 'purple', 'blue', 'cyan', 'green', 'yellow'];
+const matTex = { full: new Map(), gap: new Map(), clasp: new Map() };
 const HUD_KEYS = new Set([
   'titleText', 'titleSize', 'titleColor', 'logoText', 'logoColor',
   'badgeIconText', 'badgeIconColor', 'badgeGlowColor', 'badgeGlowTime',
@@ -76,6 +79,16 @@ scene.add(sun);
 const boardGroup = new THREE.Group();
 const fxGroup = new THREE.Group();
 scene.add(boardGroup, fxGroup);
+
+// ---------- 彩块材质(assets/materials,7 色 × full/gap/clasp) ----------
+const matLoader = new THREE.TextureLoader();
+function loadMaterials() {
+  for (const color of MATERIAL_COLORS) {
+    matTex.full.set(color, matLoader.load(`./assets/materials/${color}_full.png`, (t) => { t.colorSpace = THREE.SRGBColorSpace; }));
+    matTex.gap.set(color, matLoader.load(`./assets/materials/${color}_gap.png`, (t) => { t.colorSpace = THREE.SRGBColorSpace; }));
+    matTex.clasp.set(color, matLoader.load(`./assets/materials/${color}_clasp.png`, (t) => { t.colorSpace = THREE.SRGBColorSpace; }));
+  }
+}
 
 // ---------- 纹理:默认素材由 canvas 生成,可被本地图片替换 ----------
 function canvasTex(size, draw) {
@@ -464,25 +477,45 @@ function buildSanta() {
   sceneGroup.add(g);
 }
 
-// 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转
-function makeClasps(gl) {
+// 卡扣:两个,位于缺口两侧(gl+1 与 gl+3),随环旋转。
+// 彩块材质模式:用 clasp 贴图平面替换胶囊体
+function makeClasps(gl, colorIdx) {
   const len = params.claspLength;
   const th = params.claspThickness;
-  const mat = new THREE.MeshPhysicalMaterial({
-    color: params.claspColor,
-    roughness: 0.25,
-    clearcoat: 0.6,
-    clearcoatRoughness: 0.2,
-  });
   const group = new THREE.Group();
+  const useMat = params.useMaterials && matTex.clasp.size > 0;
+  let mat = null;
+  if (!useMat) {
+    mat = new THREE.MeshPhysicalMaterial({
+      color: params.claspColor,
+      roughness: 0.25,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.2,
+    });
+  }
   for (const d of [(gl + 1) % 4, (gl + 3) % 4]) {
     const pivot = new THREE.Group();
     pivot.rotation.z = worldAngle(d);
-    const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
-    capsule.rotation.z = HALF_PI;
-    capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
-    capsule.castShadow = true;
-    pivot.add(capsule);
+    if (useMat) {
+      // 贴图平面:材质图中心在环带半径之外,凸台朝向环心
+      const s = len * 3.2;
+      const m = new THREE.MeshBasicMaterial({
+        map: matTex.clasp.get(MATERIAL_COLORS[colorIdx % MATERIAL_COLORS.length]),
+        transparent: true,
+        depthWrite: false,
+      });
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
+      // 材质图中卡扣上部大块贴近环,下部凸台朝外;平面放置使凸台指向外
+      plane.position.set(params.ringRadius + len * 0.45, 0, 0.02);
+      plane.rotation.z = HALF_PI;
+      pivot.add(plane);
+    } else {
+      const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(th, len, 6, 14), mat);
+      capsule.rotation.z = HALF_PI;
+      capsule.position.set(params.ringRadius + len / 2 - th * 0.5, 0, th * 1.4);
+      capsule.castShadow = true;
+      pivot.add(capsule);
+    }
     group.add(pivot);
   }
   return group;
@@ -498,6 +531,27 @@ function addRing(r, color) {
   group.position.copy(worldPos(r.x, r.y));
   // 环与卡扣都在组内,组旋转 = theta(逆时针为正),缺口与卡扣随之转动
   group.rotation.z = r.theta;
+
+  // 彩块材质模式:整张贴图平面(材质自带缺口、质感、光影)
+  if (params.useMaterials && matTex.gap.size > 0) {
+    const s = (R + T) * 2.6;
+    const m = new THREE.MeshBasicMaterial({
+      map: matTex.gap.get(MATERIAL_COLORS[r.color % MATERIAL_COLORS.length]),
+      transparent: true,
+      depthWrite: false,
+    });
+    const body = new THREE.Mesh(new THREE.PlaneGeometry(s, s), m);
+    // 材质图缺口在 12 点方向,与逻辑缺口方向 gl 对齐:旋转差
+    body.rotation.z = worldAngle(r.gl);
+    group.add(body);
+
+    const clasps = makeClasps(r.gl, r.color);
+    group.add(clasps);
+
+    boardGroup.add(group);
+    ringViews.set(r.id, { group, body, mat: m, hl: null, hmat: null, hover: 0, shake: 0, flash: 0 });
+    return;
+  }
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: tex.ring ? 0xffffff : color,
@@ -516,7 +570,7 @@ function addRing(r, color) {
   body.receiveShadow = true;
   group.add(body);
 
-  const clasps = makeClasps(r.gl);
+  const clasps = makeClasps(r.gl, r.color);
   group.add(clasps);
 
   // 边缘高光:悬停或转动时显示
@@ -657,11 +711,12 @@ window.__rrDebug = {
 // 环碎裂后只移除环身与高光,卡扣组留在原位继续参与判定
 function retireRingBody(id) {
   const v = ringViews.get(id);
-  v.group.remove(v.body, v.hl);
+  v.group.remove(v.body);
+  if (v.hl) v.group.remove(v.hl);
   v.body.geometry.dispose();
-  v.hl.geometry.dispose();
+  if (v.hl) v.hl.geometry.dispose();
   v.mat.dispose();
-  v.hmat.dispose();
+  if (v.hmat) v.hmat.dispose();
   v.body = null;
   v.hl = null;
 }
@@ -763,17 +818,30 @@ function updateRings(dt) {
     v.group.rotation.z = r.theta;
     if (r.gone) continue;
 
-    // 悬停或拖动时显示边缘高光
     const target = id === hoveredId || (drag && drag.id === id) ? 1 : 0;
     v.hover += (target - v.hover) * Math.min(1, dt * 10);
-    v.hmat.opacity = v.hover * 0.85 * params.highlightStrength;
-    if (v.flash > 0) {
-      v.flash -= dt;
-      v.mat.emissive.set(0xff4444);
-      v.mat.emissiveIntensity = 0.8;
+    if (params.useMaterials) {
+      // 贴图模式:悬停微亮,被挡闪红(用 color 混合)
+      if (v.flash > 0) {
+        v.flash -= dt;
+        v.mat.color.setRGB(1, 0.45, 0.45);
+      } else if (v.hover > 0.02) {
+        const k = 1 + v.hover * 0.22 * params.highlightStrength;
+        v.mat.color.setRGB(k, k, k);
+      } else {
+        v.mat.color.setRGB(1, 1, 1);
+      }
     } else {
-      v.mat.emissive.set(params.highlightColor);
-      v.mat.emissiveIntensity = v.hover * 0.35 * params.highlightStrength;
+      // 悬停或拖动时显示边缘高光
+      v.hmat.opacity = v.hover * 0.85 * params.highlightStrength;
+      if (v.flash > 0) {
+        v.flash -= dt;
+        v.mat.emissive.set(0xff4444);
+        v.mat.emissiveIntensity = 0.8;
+      } else {
+        v.mat.emissive.set(params.highlightColor);
+        v.mat.emissiveIntensity = v.hover * 0.35 * params.highlightStrength;
+      }
     }
 
     if (v.shake > 0) v.shake -= dt;
@@ -988,6 +1056,7 @@ window.addEventListener('resize', resize);
 createFinger();
 applyBackground();
 applyHud();
+loadMaterials();
 resize();
 openPanel();
 newLevel();
